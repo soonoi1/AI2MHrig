@@ -36,6 +36,62 @@ React Web UI
   - 分别处理面部动画资产和全身动作骨骼资产
   - 输出到指定 UE 项目的 Content 路径
 
+## 当前实现状态
+
+已完成 MVP 0.1 的可运行基础版本：
+
+- Monorepo 工作区：`apps/web`、`apps/server`、`packages/shared`
+- React + Vite + TypeScript 前端
+- Express + TypeScript 后端
+- 图片上传与本地存储
+- 视频生成任务创建、状态保存和轮询
+- Mock 视频生成 adapter，便于在即梦 CLI 参数未最终确认前保持第一阶段可用
+- Jimeng CLI adapter 框架，后续根据真实 CLI 参数调整即可切换
+- UE5.8 手动验证阶段和 UE 自动化桥接阶段已在任务状态中预留
+
+## 本地运行
+
+安装依赖：
+
+```bash
+npm install
+```
+
+启动前后端开发服务：
+
+```bash
+npm run dev
+```
+
+默认地址：
+
+- Web: `http://localhost:5173`
+- API: `http://localhost:8787`
+
+默认使用 Mock 视频生成器：
+
+```bash
+VIDEO_PROVIDER=mock
+```
+
+Mock 模式会生成一个 SVG 预览占位文件，用于验证上传、任务状态、结果预览等第一阶段流程。
+
+切换到即梦 CLI 模式时，复制 `.env.example` 为 `.env`，并设置：
+
+```bash
+VIDEO_PROVIDER=jimeng
+JIMENG_CLI_PATH=jimeng
+JIMENG_SHELL=bash
+```
+
+然后根据真实即梦 CLI 参数调整 `apps/server/src/adapters/jimengAdapter.ts`。
+
+## 验证命令
+
+```bash
+npm run check
+npm run build
+```
 ## MVP 路线
 
 ### MVP 0.1：Web 到视频生成
@@ -75,6 +131,8 @@ React 上传图片 -> 输入 prompt -> 后端任务 -> 即梦 CLI -> 生成视�
 ## 文档
 
 - [需求与规划](docs/requirements-and-roadmap.md)
+- [即梦 CLI 接入说明](docs/jimeng-cli-notes.md)
+- [UE5.8 阶段预留说明](docs/ue-validation-notes.md)
 
 ## 建议技术栈
 

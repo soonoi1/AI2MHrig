@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.local
+.DS_Store
+storage/uploads/**
+storage/videos/**
+storage/jobs/**
+storage/exports/**
+!storage/uploads/.gitkeep
+!storage/videos/.gitkeep
+!storage/jobs/.gitkeep
+!storage/exports/.gitkeep

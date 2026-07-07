@@ -1,0 +1,19 @@
+{
+  "name": "ai2mhrig",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"npm run dev --workspace @ai2mhrig/server\" \"npm run dev --workspace @ai2mhrig/web\"",
+    "build": "npm run build --workspaces",
+    "check": "npm run check --workspaces"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "typescript": "^5.9.3"
+  }
+}
