@@ -130,6 +130,7 @@ React 上传图片 -> 输入 prompt -> 后端任务 -> 即梦 CLI -> 生成视�
 
 ## 文档
 
+- [当前需求规划、阶段进展与交接](docs/current-plan-and-handoff.md) — 最新三阶段工作流、资产管理目标、已验证 UE Face 流程和下一步技术路径
 - [需求与规划](docs/requirements-and-roadmap.md)
 - [即梦 CLI 接入说明](docs/jimeng-cli-notes.md)
 - [UE5.8 阶段预留说明](docs/ue-validation-notes.md)

@@ -1,5 +1,7 @@
 # UE5.8 阶段预留说明
 
+> 最新 UE Face 自动化验证结果已记录在：[当前需求规划、阶段进展与交接](current-plan-and-handoff.md)。Face 流程已经在本机通过 UE 5.8 MetaHumanPerformance -> FBX -> UE 5.6 Sequencer 应用链路验证。
+
 第一阶段只保证图片上传到 AI 视频生成可用。UE 相关流程暂时作为框架预留，不在 MVP 0.1 中强行实现。
 
 ## 阶段二：UE5.8 手动验证
