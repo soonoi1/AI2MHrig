@@ -2,11 +2,15 @@ node_modules/
 dist/
 .env
 .env.local
+.libtv/
 .DS_Store
 storage/uploads/**
 storage/videos/**
 storage/jobs/**
 storage/exports/**
+storage/source-videos/**
+storage/app-config/**
+output/
 !storage/uploads/.gitkeep
 !storage/videos/.gitkeep
 !storage/jobs/.gitkeep

@@ -1,13 +1,96 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CreateJobRequest, JobRecord, OutputMode } from '@ai2mhrig/shared';
-import { createJob, getHealth, getJob, listJobs } from './api';
+import type {
+  CreateJobRequest,
+  JobRecord,
+  MotionIntensity,
+  OutputMode,
+  ProviderSettings,
+  SourceVideoAsset,
+  SourceVideoMetadataInput,
+  SourceVideoSourceType,
+  SourceVideoStatus,
+  VideoProviderId
+} from '@ai2mhrig/shared';
+import {
+  createJob,
+  getHealth,
+  getJob,
+  getProviderSettings,
+  importSourceVideo,
+  listJobs,
+  listSourceVideos,
+  openSourceVideoFolder,
+  saveProviderSettings,
+  updateSourceVideo,
+  uploadSourceVideo
+} from './api';
 import './styles.css';
+
+type PageKey =
+  | 'dashboard'
+  | 'stage1'
+  | 'sourceVideos'
+  | 'conversionQueue'
+  | 'motionAssets'
+  | 'motionRules'
+  | 'settings';
+
+interface NavItem {
+  key: PageKey;
+  label: string;
+  description: string;
+}
+
+type MetadataFormState = {
+  name: string;
+  actionName: string;
+  actionCategory: string;
+  tags: string;
+  emotion: string;
+  emotionColor: string;
+  intensity: MotionIntensity;
+  usageTags: string;
+  loopable: boolean;
+  notes: string;
+};
+
+type SourceFilterKey = 'all' | 'face' | 'body' | 'face_body' | 'idle' | 'gesture' | 'uncategorized';
+type ResolutionOption = '480p' | '720p' | '1080p' | '4k';
+type PromptTemplateKey = 'idleFace' | 'smileLoop' | 'talkingSupport' | 'bodyIdle' | 'gestureExplain';
+
+type VideoModelOption = {
+  value: string;
+  label: string;
+  vendor: string;
+  vip?: boolean;
+  modeType: string;
+  resolutions: ResolutionOption[];
+  defaultResolution: ResolutionOption;
+  duration: {
+    min: number;
+    max: number;
+    default: number;
+  };
+  costByResolution: Partial<Record<ResolutionOption, string>>;
+  state: string;
+  note: string;
+};
+
+const navItems: NavItem[] = [
+  { key: 'dashboard', label: '总览', description: '项目运行概况' },
+  { key: 'stage1', label: '第一阶段视频驱动', description: '生成视频 / 上传视频' },
+  { key: 'sourceVideos', label: '源视频素材库', description: '待转换的视频原料' },
+  { key: 'conversionQueue', label: '转换队列', description: '虚幻引擎批量转换任务' },
+  { key: 'motionAssets', label: '动作资产库', description: '已转换的数字人动作' },
+  { key: 'motionRules', label: '动作规则库', description: '智能挑选动作的规则' },
+  { key: 'settings', label: '设置', description: '平台 / 引擎 / 存储配置' }
+];
 
 const statusLabels: Record<JobRecord['status'], string> = {
   pending: '排队中',
   generating_video: '生成视频中',
   video_ready: '视频已生成',
-  converting_ue: 'UE 转换中',
+  converting_ue: '虚幻引擎转换中',
   completed: '已完成',
   failed: '失败'
 };
@@ -18,18 +101,555 @@ const outputModeLabels: Record<OutputMode, string> = {
   face_and_body: '面部 + 全身'
 };
 
+const sourceTypeLabels: Record<SourceVideoAsset['sourceType'], string> = {
+  upload: '拖拽上传',
+  ai_generated: '生成入库',
+  linked_file: '本地导入'
+};
+
+const sourceStatusLabels: Record<SourceVideoStatus, string> = {
+  draft: '草稿',
+  ready: '可转换',
+  generated: '生成完成',
+  uploaded: '上传完成',
+  converted: '已转换',
+  failed: '失败',
+  rejected: '弃用'
+};
+
+const intensityLabels: Record<MotionIntensity, string> = {
+  low: '低',
+  medium: '中',
+  high: '高'
+};
+
+const providerLabels: Record<VideoProviderId, string> = {
+  mock: '测试模式',
+  jimeng: '即梦',
+  libtv: 'LibTV'
+};
+
+const actionCategoryOptions = [
+  { value: 'face', label: '面部表情' },
+  { value: 'body', label: '身体动作' },
+  { value: 'face_body', label: '面部 + 身体' },
+  { value: 'gesture', label: '手势动作' },
+  { value: 'idle', label: '待机循环' },
+  { value: 'speech', label: '说话辅助' }
+];
+
+const actionPresetOptions = [
+  '中性待机眨眼循环',
+  '轻微点头确认',
+  '自然微笑出现',
+  '讲解时轻微手势',
+  '全身站姿待机循环',
+  '安静倾听状态'
+];
+
+const emotionOptions = [
+  { label: '中性', color: '#7dd3fc' },
+  { label: '开心', color: '#facc15' },
+  { label: '思考', color: '#a78bfa' },
+  { label: '严肃', color: '#94a3b8' },
+  { label: '惊讶', color: '#fb923c' },
+  { label: '生气', color: '#f87171' },
+  { label: '疑惑', color: '#c084fc' },
+  { label: '放松', color: '#86efac' }
+];
+const tagSuggestions = ['待机', '眨眼', '点头', '微笑', '挥手', '讲解', '强调', '循环', '正脸', '全身', '固定镜头'];
+const usageSuggestions = ['数字人', '状态融合', '面部驱动', '对话中', '开场', '结束', '等待', '讲解'];
+
+const sourceFilterOptions: Array<{ key: SourceFilterKey; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'face', label: '面部' },
+  { key: 'body', label: '身体' },
+  { key: 'face_body', label: '面部 + 身体' },
+  { key: 'idle', label: '待机循环' },
+  { key: 'gesture', label: '手势' },
+  { key: 'uncategorized', label: '未分类' }
+];
+
+const jimengModelOptions: VideoModelOption[] = [
+  {
+    value: 'seedance2.0mini',
+    label: 'Seedance 2.0 Mini',
+    vendor: '即梦',
+    modeType: 'image2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '预估 36 点 / 4 秒' },
+    state: '低消耗，适合快速试素材',
+    note: '即梦 CLI 限制：该模型只支持 720p。'
+  },
+  {
+    value: 'seedance2.0fast',
+    label: 'Seedance 2.0 Fast',
+    vendor: '即梦',
+    modeType: 'image2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '预估 60 点 / 4 秒' },
+    state: '速度优先，质量比 Mini 稳',
+    note: '即梦 CLI 限制：该模型只支持 720p。'
+  },
+  {
+    value: 'seedance2.0',
+    label: 'Seedance 2.0',
+    vendor: '即梦',
+    modeType: 'image2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '预估 90 点 / 4 秒' },
+    state: '质量优先，适合正式素材',
+    note: '即梦 CLI 限制：非 VIP 2.0 只支持 720p。'
+  },
+  {
+    value: 'seedance2.0fast_vip',
+    label: 'Seedance 2.0 Fast VIP',
+    vendor: '即梦',
+    vip: true,
+    modeType: 'image2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '预估 90 点 / 4 秒' },
+    state: 'VIP 快速通道',
+    note: '即梦 CLI 当前说明：该模型仍只支持 720p。'
+  },
+  {
+    value: 'seedance2.0_vip',
+    label: 'Seedance 2.0 VIP',
+    vendor: '即梦',
+    vip: true,
+    modeType: 'image2video',
+    resolutions: ['720p', '1080p', '4k'],
+    defaultResolution: '1080p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '预估 120 点 / 4 秒', '1080p': '预估 180 点 / 4 秒', '4k': '预估 320 点 / 4 秒' },
+    state: 'VIP 高质量模型，支持 1080p / 4K',
+    note: '即梦 CLI 明确写明：只有 seedance2.0_vip 支持 720p、1080p、4k。'
+  },
+  {
+    value: 'seedance1.5pro',
+    label: 'Seedance 1.5 Pro',
+    vendor: '即梦',
+    modeType: 'image2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 12, default: 4 },
+    costByResolution: { '720p': '预估 75 点 / 4 秒' },
+    state: '老一代高质量模型',
+    note: '支持 4-12 秒，清晰度只支持 720p。'
+  },
+  {
+    value: 'seedance1.0fast',
+    label: 'Seedance 1.0 Fast',
+    vendor: '即梦',
+    modeType: 'image2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 3, max: 10, default: 4 },
+    costByResolution: { '720p': '预估 40 点 / 4 秒' },
+    state: '低到中等消耗',
+    note: '适合便宜试错，只支持 720p。'
+  },
+  {
+    value: 'seedance1.0',
+    label: 'Seedance 1.0',
+    vendor: '即梦',
+    modeType: 'image2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 3, max: 10, default: 4 },
+    costByResolution: { '720p': '预估 55 点 / 4 秒' },
+    state: '旧模型稳定档',
+    note: '适合兼容性测试，只支持 720p。'
+  }
+];
+
+const libtvModelOptions: VideoModelOption[] = [
+  {
+    value: 'Seedance 2.0 Mini',
+    label: 'Seedance 2.0 Mini',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['480p', '720p'],
+    defaultResolution: '480p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '480p': '预估低消耗', '720p': '预估中低消耗' },
+    state: '已验证，可生成 4 秒面部素材',
+    note: '来自 LibTV 模型 schema：支持 480p / 720p。'
+  },
+  {
+    value: 'Seedance 2.0 Fast VIP',
+    label: 'Seedance 2.0 Fast VIP',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['480p', '720p', '1080p', '4k'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '480p': '预估中等消耗', '720p': '预估中高消耗', '1080p': '预估高消耗', '4k': '预估很高消耗' },
+    state: '会员快速通道，质量更高',
+    note: 'Seedance 2.0 Fast VIP 属于 2.0 VIP 系列，支持更高清晰度。'
+  },
+  {
+    value: 'Seedance 2.0 VIP',
+    label: 'Seedance 2.0 VIP',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['480p', '720p', '1080p', '4k'],
+    defaultResolution: '1080p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '480p': '预估中等消耗', '720p': '预估中高消耗', '1080p': '预估高消耗', '4k': '预估很高消耗' },
+    state: 'LibTV 最强 Seedance 2.0 档位',
+    note: '来自 LibTV schema：支持 480p / 720p / 1080p / 4K。'
+  },
+  {
+    value: 'Happy Horse 1.1',
+    label: 'Happy Horse 1.1',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '预估中高消耗' },
+    state: '阿里视频模型，一致性与视听质量更可控',
+    note: '适合后续测试动作幅度更大的素材。'
+  },
+  {
+    value: 'Happy Horse 1.0',
+    label: 'Happy Horse 1.0',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '预估中等消耗' },
+    state: '阿里视频模型，支持多参数生成',
+    note: '备选测试模型。'
+  },
+  {
+    value: 'Kling O3',
+    label: 'Kling O3',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估高消耗' },
+    state: '可灵编辑/参考一致性模型',
+    note: '更适合参考一致性与多镜头，不一定适合最省积分。'
+  },
+  {
+    value: 'Kling 3.0 Turbo',
+    label: 'Kling 3.0 Turbo',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估高消耗' },
+    state: '高质感视频生成模型',
+    note: '适合正式质量测试。'
+  },
+  {
+    value: 'Kling 3.0',
+    label: 'Kling 3.0',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估高消耗' },
+    state: '高质感视频生成模型',
+    note: '适合正式质量测试。'
+  },
+  {
+    value: 'Wan 2.7',
+    label: 'Wan 2.7',
+    vendor: 'LibTV',
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 5 },
+    costByResolution: { '720p': '预估中等消耗' },
+    state: '全能参考模型',
+    note: '适合泛化参考测试。'
+  },
+  {
+    value: 'Wan 2.6',
+    label: 'Wan 2.6',
+    vendor: 'LibTV',
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 5 },
+    costByResolution: { '720p': '预估中等消耗' },
+    state: '音画同步，支持多机位镜头',
+    note: '备选视频模型。'
+  },
+  {
+    value: 'Hailuo 2.3 Fast',
+    label: 'Hailuo 2.3 Fast',
+    vendor: 'LibTV',
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估中低消耗' },
+    state: '动作、表情、镜头表达较快',
+    note: '可作为省时间的备选。'
+  },
+  {
+    value: 'Hailuo 2.3',
+    label: 'Hailuo 2.3',
+    vendor: 'LibTV',
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估中等消耗' },
+    state: '更高质感的海螺模型',
+    note: '适合动作幅度测试。'
+  },
+  {
+    value: 'Seedance1.5 Pro',
+    label: 'Seedance 1.5 Pro',
+    vendor: 'LibTV',
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 12, default: 4 },
+    costByResolution: { '720p': '预估中高消耗' },
+    state: '老一代高质量 Seedance',
+    note: '支持最长 12 秒。'
+  },
+  {
+    value: 'Seedance 1.0 Pro',
+    label: 'Seedance 1.0 Pro',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['1080p'],
+    defaultResolution: '1080p',
+    duration: { min: 4, max: 10, default: 4 },
+    costByResolution: { '1080p': '预估高消耗' },
+    state: '高精度提示词理解，1080p',
+    note: 'LibTV 模型描述标注 1080P。'
+  },
+  {
+    value: 'Seedance 1.0 Lite',
+    label: 'Seedance 1.0 Lite',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 4 },
+    costByResolution: { '720p': '预估低消耗' },
+    state: '轻量快速',
+    note: '适合快速试错。'
+  },
+  {
+    value: 'Kling 2.6',
+    label: 'Kling 2.6',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估中高消耗' },
+    state: '可灵 2.6，直出音画同步',
+    note: '适合动作质量对比。'
+  },
+  {
+    value: 'Kling 2.5',
+    label: 'Kling 2.5',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估中等消耗' },
+    state: '速度快、效果稳定、性价比高',
+    note: '适合动作幅度稍大的素材。'
+  },
+  {
+    value: 'Kling 2.1',
+    label: 'Kling 2.1',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估中等消耗' },
+    state: '支持首尾帧，图生视频效果较稳',
+    note: '适合首尾帧方向后续扩展。'
+  },
+  {
+    value: 'OmniHuman 1.5',
+    label: 'OmniHuman 1.5',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 5 },
+    costByResolution: { '720p': '预估高消耗' },
+    state: '多模态数字人视频生成',
+    note: '和你的数字人方向相关，后续可专门验证。'
+  },
+  {
+    value: 'Pixverse V5.5',
+    label: 'Pixverse V5.5',
+    vendor: 'LibTV',
+    vip: true,
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 10, default: 5 },
+    costByResolution: { '720p': '预估中等消耗' },
+    state: '玩法丰富的视频模型',
+    note: '作为风格化对比备选。'
+  }
+];
+
+const mockModelOptions: VideoModelOption[] = [
+  {
+    value: 'local-test',
+    label: '本地测试模型',
+    vendor: '本地',
+    modeType: 'test',
+    resolutions: ['480p', '720p', '1080p'],
+    defaultResolution: '480p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '480p': '不消耗积分', '720p': '不消耗积分', '1080p': '不消耗积分' },
+    state: '只验证流程，不调用外部平台',
+    note: '适合测试 Web 流程。'
+  }
+];
+
+const promptTemplates: Record<PromptTemplateKey, { label: string; prompt: string; negativePrompt: string; action: string; expression: string; outputMode: OutputMode }> = {
+  idleFace: {
+    label: '面部待机循环',
+    action: '中性待机眨眼循环',
+    expression: '中性平静',
+    outputMode: 'face',
+    prompt:
+      '生成一段 4 秒左右的数字人面部驱动视频。保持同一个人物身份，正脸近景，固定镜头，稳定光照，干净背景。动作只需要自然呼吸、轻微眨眼、很小的头部微动，表情保持中性平静，并在结尾回到接近开头的姿态。不要镜头移动，不要切镜头，不要缩放，不要张嘴说话，不要夸张表情。',
+    negativePrompt:
+      '镜头切换，镜头缩放，大幅转头，张嘴说话，夸张表情，运动模糊，身份漂移，帽子变形，背景变化，多人出现'
+  },
+  smileLoop: {
+    label: '自然微笑循环',
+    action: '自然微笑出现',
+    expression: '开心',
+    outputMode: 'face',
+    prompt:
+      '生成一段 4 秒左右的数字人面部表情视频。人物保持正脸和固定机位，表情从中性自然过渡到轻微微笑，再回到接近开头的平静状态。动作幅度要小，眼神稳定，光照和背景保持不变，适合做状态融合。',
+    negativePrompt:
+      '夸张大笑，露齿过多，张嘴说话，镜头移动，脸部变形，身份漂移，强烈运动模糊，背景变化'
+  },
+  talkingSupport: {
+    label: '说话辅助表情',
+    action: '安静讲解辅助表情',
+    expression: '思考',
+    outputMode: 'face',
+    prompt:
+      '生成一段 4 秒左右的数字人讲解辅助表情视频。人物保持正脸固定镜头，轻微眨眼、轻微点头，嘴部尽量闭合或只有非常小的自然变化，不要形成明确台词口型。整体适合后续与语音口型或动作状态叠加。',
+    negativePrompt:
+      '明显说话口型，张大嘴，夸张表情，大幅摇头，镜头切换，镜头缩放，身份变化，背景变化'
+  },
+  bodyIdle: {
+    label: '全身待机循环',
+    action: '全身站姿待机循环',
+    expression: '中性',
+    outputMode: 'body',
+    prompt:
+      '生成一段 4 秒左右的数字人全身站姿待机视频。固定镜头，人物全身可见，手脚不要被遮挡。动作只包含自然呼吸、极小的重心变化和轻微手臂自然摆动，结尾回到接近开头姿态，适合做循环状态。',
+    negativePrompt:
+      '跑跳，大幅挥手，手指变形，脚部裁切，身体扭曲，镜头移动，背景变化，多人出现，运动模糊'
+  },
+  gestureExplain: {
+    label: '讲解轻手势',
+    action: '讲解时轻微手势',
+    expression: '中性',
+    outputMode: 'face_and_body',
+    prompt:
+      '生成一段 4 秒左右的数字人讲解手势视频。人物保持稳定站姿和固定镜头，做一次轻微、自然、幅度不大的说明手势，然后回到稳定姿态。表情保持友好中性，手部清晰，不要遮挡脸部，适合后续动作混合。',
+    negativePrompt:
+      '大幅挥手，快速移动，手指变形，遮挡脸部，镜头切换，镜头缩放，身体扭曲，多人出现，背景变化'
+  }
+};
+
+const emotionLabels = emotionOptions.map((option) => option.label);
+
+const commonTagLabels: Record<string, string> = {
+  ai_generated: '生成入库',
+  face: '面部',
+  body: '身体',
+  face_body: '面部 + 身体',
+  face_and_body: '面部 + 身体',
+  gesture: '手势',
+  idle: '待机',
+  blink: '眨眼',
+  loop: '循环',
+  neutral: '中性',
+  happy: '开心',
+  thinking: '思考',
+  'digital-human': '数字人',
+  'state-blend': '状态融合',
+  'face-driving': '面部驱动',
+  'seedance2.0mini': '低消耗模型',
+  jimeng: '即梦',
+  dreamina: '即梦',
+  libtv: 'LibTV',
+  mock: '测试模式'
+};
+
 const initialForm: CreateJobRequest = {
-  prompt: 'single full-body character, fixed camera, clean background, visible hands and feet, stable lighting, no camera cuts',
-  negativePrompt: 'motion blur, camera cuts, occluded hands, multiple people, distorted body, unstable face',
+  provider: 'libtv',
+  prompt:
+    '生成一段 4 秒左右的数字人面部驱动视频。保持同一个人物身份，正脸近景，固定镜头，稳定光照，干净背景。动作只需要自然呼吸、轻微眨眼、很小的头部微动，表情保持中性平静，并在结尾回到接近开头的姿态。不要镜头移动，不要切镜头，不要缩放，不要张嘴说话，不要夸张表情。',
+  negativePrompt:
+    '镜头切换，镜头缩放，大幅转头，张嘴说话，夸张表情，运动模糊，身份漂移，帽子变形，背景变化，多人出现',
   character: '',
-  action: '',
-  expression: '',
-  camera: 'fixed camera, front view',
-  style: 'realistic cinematic lighting',
-  duration: 5,
-  resolution: '1080p',
+  action: '中性待机眨眼循环',
+  expression: '中性平静',
+  camera: '固定镜头，正脸视角',
+  style: '写实，稳定光照，干净背景',
+  duration: 4,
+  resolution: '480p',
   seed: '',
-  outputMode: 'face_and_body'
+  outputMode: 'face'
+};
+
+const initialMetadata: MetadataFormState = {
+  name: '',
+  actionName: '',
+  actionCategory: 'face',
+  tags: '待机, 眨眼, 循环',
+  emotion: '中性',
+  emotionColor: '#7dd3fc',
+  intensity: 'low',
+  usageTags: '数字人, 状态融合, 面部驱动',
+  loopable: true,
+  notes: ''
 };
 
 function absoluteMediaUrl(url?: string) {
@@ -39,27 +659,287 @@ function absoluteMediaUrl(url?: string) {
   return url.startsWith('http') ? url : url;
 }
 
+function metadataToInput(metadata: MetadataFormState): SourceVideoMetadataInput {
+  return {
+    name: metadata.name.trim() || undefined,
+    actionName: metadata.actionName.trim() || undefined,
+    actionCategory: metadata.actionCategory.trim() || undefined,
+    tags: splitList(metadata.tags),
+    emotion: metadata.emotion.trim() || undefined,
+    emotionColor: metadata.emotionColor || undefined,
+    intensity: metadata.intensity,
+    usageTags: splitList(metadata.usageTags),
+    loopable: metadata.loopable,
+    notes: metadata.notes.trim() || undefined
+  };
+}
+
+function assetToMetadata(asset: SourceVideoAsset): MetadataFormState {
+  return {
+    name: displayName(asset.name),
+    actionName: displayName(asset.actionName),
+    actionCategory: normalizeActionCategory(asset.actionCategory),
+    tags: asset.tags.map(displayTag).join(', '),
+    emotion: asset.emotion ? displayTag(asset.emotion) : '',
+    emotionColor: asset.emotionColor ?? getEmotionColor(asset.emotion ? displayTag(asset.emotion) : '中性'),
+    intensity: asset.intensity,
+    usageTags: asset.usageTags.map(displayTag).join(', '),
+    loopable: asset.loopable,
+    notes: displayFreeText(asset.notes)
+  };
+}
+
+function splitList(value: string) {
+  return value
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function appendListValue(current: string, value: string) {
+  const items = splitList(current);
+  if (!items.includes(value)) {
+    items.push(value);
+  }
+  return items.join(', ');
+}
+
+function getEmotionColor(emotion?: string) {
+  return emotionOptions.find((option) => option.label === emotion)?.color ?? '#7dd3fc';
+}
+
+function getModelOptions(provider: VideoProviderId) {
+  if (provider === 'jimeng') {
+    return jimengModelOptions;
+  }
+  if (provider === 'libtv') {
+    return libtvModelOptions;
+  }
+  return mockModelOptions;
+}
+
+function getCustomModelOption(value: string): VideoModelOption {
+  return {
+    value,
+    label: value,
+    vendor: '自定义',
+    modeType: 'singleImage2video',
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    duration: { min: 4, max: 15, default: 4 },
+    costByResolution: { '720p': '按平台实际扣除' },
+    state: '当前配置中的自定义模型',
+    note: '没有内置约束，请确认平台支持该模型和清晰度。'
+  };
+}
+
+function getSelectedModel(provider: VideoProviderId, modelValue: string) {
+  return getModelOptions(provider).find((option) => option.value === modelValue) ?? getCustomModelOption(modelValue);
+}
+
+function clampDuration(duration: number, model: VideoModelOption) {
+  if (!Number.isFinite(duration)) {
+    return model.duration.default;
+  }
+  return Math.min(model.duration.max, Math.max(model.duration.min, duration));
+}
+
+function normalizeResolutionForModel(resolution: string, model: VideoModelOption) {
+  return model.resolutions.includes(resolution as ResolutionOption) ? (resolution as ResolutionOption) : model.defaultResolution;
+}
+
+function getResolutionCost(model: VideoModelOption, resolution: string) {
+  return model.costByResolution[resolution as ResolutionOption] ?? '按平台实际扣除';
+}
+
+function getResolutionLabel(resolution: ResolutionOption) {
+  return resolution === '4k' ? '4K' : resolution;
+}
+
+function buildOptimizedPrompt(form: CreateJobRequest) {
+  const action = form.action || '中性待机眨眼循环';
+  const expression = form.expression || '中性平静';
+  const modeText = outputModeLabels[form.outputMode] ?? '面部驱动';
+  const base = form.prompt.trim();
+  const compactBase = base ? `核心需求：${base}` : `核心需求：生成一段 ${form.duration || 4} 秒左右的数字人${modeText}视频。`;
+
+  return [
+    compactBase,
+    `动作目标：${action}。情绪状态：${expression}。`,
+    '画面要求：保持同一个人物身份，固定镜头，稳定光照，背景不要变化。',
+    '驱动要求：动作幅度自然克制，面部和身体不要漂移，手部和脸部保持清晰。',
+    '循环要求：结尾尽量回到接近开头的姿态，方便后续做状态融合。',
+    '禁止内容：不要镜头切换，不要镜头缩放，不要多人出现，不要夸张表情，不要明显变脸。'
+  ].join('\n');
+}
+
+function normalizeActionCategory(value?: string) {
+  if (!value || value === '未分类') {
+    return 'uncategorized';
+  }
+
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'face_and_body') {
+    return 'face_body';
+  }
+  if (normalized === 'face' || normalized === 'body' || normalized === 'face_body' || normalized === 'gesture' || normalized === 'idle' || normalized === 'speech') {
+    return normalized;
+  }
+  return normalized;
+}
+
+function getActionCategoryLabel(value?: string) {
+  const normalized = normalizeActionCategory(value);
+  if (normalized === 'uncategorized') {
+    return '未分类';
+  }
+  return actionCategoryOptions.find((option) => option.value === normalized)?.label ?? value ?? '未分类';
+}
+
+function displayTag(tag: string) {
+  return commonTagLabels[tag.trim().toLowerCase()] ?? tag;
+}
+
+function displayFreeText(value?: string) {
+  return (value ?? '')
+    .replace(/\bsingleImage2video\b/gi, '单张图片生成视频')
+    .replace(/\bdigital-human\b/gi, '数字人')
+    .replace(/\bstate-blend\b/gi, '状态融合')
+    .replace(/\bface-driving\b/gi, '面部驱动')
+    .replace(/\bneutral\b/gi, '中性')
+    .replace(/\bidle\b/gi, '待机')
+    .replace(/\bblink\b/gi, '眨眼')
+    .replace(/\bloop\b/gi, '循环')
+    .replace(/(\d+(?:\.\d+)?)s\b/gi, '$1 秒');
+}
+
+function displayName(value?: string) {
+  const raw = value?.trim();
+  if (!raw) {
+    return '未命名素材';
+  }
+
+  const normalized = raw.toLowerCase();
+  if (normalized.includes('neutral') && normalized.includes('idle') && normalized.includes('blink')) {
+    return '中性待机眨眼循环';
+  }
+
+  const ignoredTokens = new Set(['libtv', 'jimeng', 'dreamina', 'ai', 'generated', 'source']);
+  const translated = raw
+    .split(/[\s_-]+/)
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean)
+    .filter((token) => !ignoredTokens.has(token))
+    .map((token) => commonTagLabels[token] ?? '')
+    .filter(Boolean);
+
+  return translated.length ? translated.join('') : raw;
+}
+
+function getProviderLabel(provider?: SourceVideoAsset['provider']) {
+  if (!provider) {
+    return '未记录';
+  }
+  if (provider === 'manual') {
+    return '手动入库';
+  }
+  return providerLabels[provider] ?? provider;
+}
+
+function hasTagLike(asset: SourceVideoAsset, values: string[]) {
+  const text = [asset.actionCategory, asset.actionName, asset.name, asset.emotion, ...asset.tags, ...asset.usageTags]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return values.some((value) => text.includes(value.toLowerCase()));
+}
+
+function matchesSourceFilter(asset: SourceVideoAsset, filter: SourceFilterKey) {
+  if (filter === 'all') {
+    return true;
+  }
+
+  const category = normalizeActionCategory(asset.actionCategory);
+  if (filter === 'uncategorized') {
+    return category === 'uncategorized';
+  }
+  if (filter === 'face') {
+    return category === 'face' || category === 'face_body' || hasTagLike(asset, ['面部', '正脸', '眨眼']);
+  }
+  if (filter === 'body') {
+    return category === 'body' || category === 'face_body' || hasTagLike(asset, ['身体', '全身']);
+  }
+  if (filter === 'idle') {
+    return category === 'idle' || hasTagLike(asset, ['待机', '循环', 'idle', 'loop']);
+  }
+  if (filter === 'gesture') {
+    return category === 'gesture' || hasTagLike(asset, ['手势', '挥手', 'gesture']);
+  }
+  return category === filter;
+}
+
+function matchesSearch(asset: SourceVideoAsset, keyword: string) {
+  const term = keyword.trim().toLowerCase();
+  if (!term) {
+    return true;
+  }
+
+  const text = [
+    asset.name,
+    asset.actionName,
+    asset.actionCategory,
+    asset.emotion,
+    asset.provider,
+    asset.status,
+    asset.videoPath,
+    ...asset.tags,
+    ...asset.usageTags
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return text.includes(term);
+}
+
+function formatDuration(seconds?: number) {
+  return seconds ? `${seconds.toFixed(1)} 秒` : '时长未检测';
+}
+
+function formatVideoMeta(asset: SourceVideoAsset) {
+  const size = asset.metadata?.width && asset.metadata?.height ? `${asset.metadata.width} x ${asset.metadata.height}` : '尺寸未检测';
+  const fps = asset.metadata?.fps ? `${asset.metadata.fps.toFixed(0)} 帧/秒` : '帧率未检测';
+  return `${size} · ${fps}`;
+}
+
 export default function App() {
+  const [activePage, setActivePage] = useState<PageKey>('dashboard');
   const [form, setForm] = useState<CreateJobRequest>(initialForm);
   const [image, setImage] = useState<File | null>(null);
   const [preview, setPreview] = useState<string>('');
   const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const [sourceVideos, setSourceVideos] = useState<SourceVideoAsset[]>([]);
   const [activeJobId, setActiveJobId] = useState<string>('');
+  const [selectedAssetId, setSelectedAssetId] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string>('');
   const [provider, setProvider] = useState<string>('loading');
+  const [providerSettings, setProviderSettings] = useState<ProviderSettings | null>(null);
+  const [providerMessage, setProviderMessage] = useState('');
 
   const activeJob = useMemo(
     () => jobs.find((job) => job.jobId === activeJobId) ?? jobs[0],
     [activeJobId, jobs]
   );
+  const selectedAsset = useMemo(
+    () => sourceVideos.find((asset) => asset.id === selectedAssetId) ?? sourceVideos[0],
+    [selectedAssetId, sourceVideos]
+  );
+
+  const runningJobs = jobs.filter((job) => ['pending', 'generating_video', 'converting_ue'].includes(job.status));
+  const failedJobs = jobs.filter((job) => job.status === 'failed');
 
   useEffect(() => {
-    void getHealth()
-      .then((health) => setProvider(health.provider))
-      .catch(() => setProvider('offline'));
-
-    void refreshJobs();
+    void refreshAll();
   }, []);
 
   useEffect(() => {
@@ -70,16 +950,39 @@ export default function App() {
     const timer = window.setInterval(async () => {
       const updated = await getJob(activeJob.jobId);
       setJobs((current) => current.map((job) => (job.jobId === updated.jobId ? updated : job)));
+      if (updated.status === 'video_ready' || updated.status === 'completed') {
+        await refreshSourceVideos();
+      }
     }, 1500);
 
     return () => window.clearInterval(timer);
   }, [activeJob]);
+
+  async function refreshAll() {
+    await Promise.all([
+      getHealth().then((health) => setProvider(health.provider)).catch(() => setProvider('offline')),
+      refreshJobs(),
+      refreshSourceVideos(),
+      getProviderSettings().then((settings) => {
+        setProviderSettings(settings);
+        setForm((current) => ({ ...current, provider: current.provider ?? settings.activeProvider }));
+      })
+    ]);
+  }
 
   async function refreshJobs() {
     const loaded = await listJobs();
     setJobs(loaded);
     if (loaded[0] && !activeJobId) {
       setActiveJobId(loaded[0].jobId);
+    }
+  }
+
+  async function refreshSourceVideos() {
+    const loaded = await listSourceVideos();
+    setSourceVideos(loaded);
+    if (loaded[0] && !selectedAssetId) {
+      setSelectedAssetId(loaded[0].id);
     }
   }
 
@@ -106,9 +1009,15 @@ export default function App() {
 
     setIsSubmitting(true);
     try {
+      if (providerSettings) {
+        const saved = await saveProviderSettings(providerSettings);
+        setProviderSettings(saved);
+        setProvider(saved.activeProvider);
+      }
       const job = await createJob(form, image);
       setJobs((current) => [job, ...current]);
       setActiveJobId(job.jobId);
+      setActivePage('stage1');
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : String(submitError));
     } finally {
@@ -116,145 +1025,1222 @@ export default function App() {
     }
   }
 
+  async function handleSaveProviderSettings(settings: ProviderSettings) {
+    const saved = await saveProviderSettings(settings);
+    setProviderSettings(saved);
+    setProvider(saved.activeProvider);
+    setProviderMessage('平台配置已保存。');
+    setForm((current) => ({ ...current, provider: saved.activeProvider }));
+  }
+
   return (
-    <main className="app-shell">
-      <section className="hero card">
-        <div>
-          <p className="eyebrow">AI2MHrig · MVP 0.1</p>
-          <h1>图片上传到 AI 视频生成工作台</h1>
-          <p className="hero-text">
-            第一阶段已实现 Web 上传、参数录入、任务状态追踪和视频生成 adapter。第二阶段 UE5.8 手动验证、第三阶段 UE 自动化桥接已作为流程框架预留。
-          </p>
+    <main className="studio-shell">
+      <aside className="sidebar">
+        <div className="brand-block">
+          <span className="brand-mark">AI</span>
+          <div>
+            <strong>AI2MHrig 工作台</strong>
+            <small>数字人动作素材生产线</small>
+          </div>
         </div>
-        <div className="provider-pill">Video Provider: {provider}</div>
+
+        <nav className="nav-list" aria-label="主导航">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={activePage === item.key ? 'nav-item active' : 'nav-item'}
+              onClick={() => setActivePage(item.key)}
+            >
+              <span>{item.label}</span>
+              <small>{item.description}</small>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <small>当前视频平台</small>
+          <strong>{providerLabels[(provider as VideoProviderId) || 'mock'] ?? provider}</strong>
+        </div>
+      </aside>
+
+      <section className="workspace">
+        <header className="topbar">
+          <div>
+            <p className="eyebrow">本地优先的数字人动作素材生产线</p>
+            <h1>{navItems.find((item) => item.key === activePage)?.label}</h1>
+          </div>
+          <div className="topbar-actions">
+            <button type="button" className="ghost-button" onClick={() => void refreshAll()}>
+              刷新
+            </button>
+            <button type="button" className="primary-button compact" onClick={() => setActivePage('stage1')}>
+              新建素材
+            </button>
+          </div>
+        </header>
+
+        {activePage === 'dashboard' && (
+          <Dashboard
+            totalJobs={jobs.length}
+            runningJobs={runningJobs.length}
+            sourceVideos={sourceVideos.length}
+            failedJobs={failedJobs.length}
+            recentJobs={jobs.slice(0, 5)}
+            onOpenStage1={() => setActivePage('stage1')}
+            onOpenSourceVideos={() => setActivePage('sourceVideos')}
+          />
+        )}
+
+        {activePage === 'stage1' && providerSettings && (
+          <StageOnePage
+            activeJob={activeJob}
+            error={error}
+            form={form}
+            imagePreview={preview}
+            isSubmitting={isSubmitting}
+            jobs={jobs}
+            providerSettings={providerSettings}
+            sourceVideos={sourceVideos}
+            onImageChange={handleImageChange}
+            onJobSelect={setActiveJobId}
+            onSubmit={handleSubmit}
+            onProviderSettingsChange={setProviderSettings}
+            onProviderSettingsSave={handleSaveProviderSettings}
+            onRefreshSourceVideos={refreshSourceVideos}
+            updateForm={updateForm}
+          />
+        )}
+
+        {activePage === 'sourceVideos' && (
+          <SourceVideosPage
+            assets={sourceVideos}
+            selectedAsset={selectedAsset}
+            onAssetSelect={setSelectedAssetId}
+            onAssetUpdated={(asset) => {
+              setSourceVideos((current) => current.map((item) => (item.id === asset.id ? asset : item)));
+              setSelectedAssetId(asset.id);
+            }}
+            onOpenStage1={() => setActivePage('stage1')}
+          />
+        )}
+        {activePage === 'conversionQueue' && <PlaceholderPage title="转换队列" kind="转换批次 / 单个转换任务" />}
+        {activePage === 'motionAssets' && <PlaceholderPage title="动作资产库" kind="已转换的数字人动作资产" />}
+        {activePage === 'motionRules' && <PlaceholderPage title="动作规则库" kind="智能自动挑动作的规则" />}
+        {activePage === 'settings' && providerSettings && (
+          <SettingsPage
+            message={providerMessage}
+            settings={providerSettings}
+            onChange={setProviderSettings}
+            onSave={handleSaveProviderSettings}
+          />
+        )}
+      </section>
+    </main>
+  );
+}
+
+function Dashboard(props: {
+  totalJobs: number;
+  runningJobs: number;
+  sourceVideos: number;
+  failedJobs: number;
+  recentJobs: JobRecord[];
+  onOpenStage1: () => void;
+  onOpenSourceVideos: () => void;
+}) {
+  return (
+    <div className="page-grid">
+      <section className="metric-grid">
+        <MetricCard label="视频生成任务" value={props.totalJobs} hint="图片到视频的生成任务" />
+        <MetricCard label="正在处理" value={props.runningJobs} hint="排队、生成或转换中" />
+        <MetricCard label="源视频素材" value={props.sourceVideos} hint="可打标、可筛选的视频原料" />
+        <MetricCard label="失败任务" value={props.failedJobs} hint="需要查看日志后重试" />
       </section>
 
-      <section className="grid-layout">
-        <form className="card form-card" onSubmit={handleSubmit}>
-          <div className="section-title">
-            <span>01</span>
+      <section className="panel wide">
+        <div className="panel-title">
+          <div>
+            <h2>第一阶段主流程</h2>
+            <p>图片生成视频、手动上传视频、本地路径导入，都会进入源视频素材库。</p>
+          </div>
+        </div>
+        <div className="pipeline">
+          <PipelineStep title="1. 准备素材" description="上传参考图，或拖拽/导入已有视频。" status="当前重点" />
+          <PipelineStep title="2. 选择生成平台" description="可选即梦、LibTV 或本地测试模式。" status="已接配置" />
+          <PipelineStep title="3. 生成 / 入库" description="生成成功后登记成源视频素材。" status="已接入" />
+          <PipelineStep title="4. 打标筛选" description="填写动作名、情绪、强度、用途、循环状态。" status="已接入" />
+          <PipelineStep title="5. 批量转换" description="后续从素材库多选进入虚幻引擎转换队列。" status="下一阶段" />
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-title">
+          <div>
+            <h2>快捷入口</h2>
+            <p>先把第一阶段素材池做扎实。</p>
+          </div>
+        </div>
+        <div className="action-list">
+          <button type="button" onClick={props.onOpenStage1}>创建或上传素材</button>
+          <button type="button" onClick={props.onOpenSourceVideos}>查看源视频素材库</button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-title">
+          <div>
+            <h2>最近生成任务</h2>
+            <p>图片生成视频任务会自动同步到素材库。</p>
+          </div>
+        </div>
+        <JobMiniList jobs={props.recentJobs} />
+      </section>
+    </div>
+  );
+}
+
+function StageOnePage(props: {
+  activeJob?: JobRecord;
+  error: string;
+  form: CreateJobRequest;
+  imagePreview: string;
+  isSubmitting: boolean;
+  jobs: JobRecord[];
+  providerSettings: ProviderSettings;
+  sourceVideos: SourceVideoAsset[];
+  onImageChange: (file: File | null) => void;
+  onJobSelect: (jobId: string) => void;
+  onSubmit: (event: React.FormEvent) => void;
+  onProviderSettingsChange: (settings: ProviderSettings) => void;
+  onProviderSettingsSave: (settings: ProviderSettings) => Promise<void>;
+  onRefreshSourceVideos: () => Promise<void>;
+  updateForm: <K extends keyof CreateJobRequest>(key: K, value: CreateJobRequest[K]) => void;
+}) {
+  return (
+    <section className="stage-grid">
+      <div className="stage-main">
+        <ImageToVideoPanel {...props} />
+        <ManualVideoPanel onRefreshSourceVideos={props.onRefreshSourceVideos} />
+      </div>
+
+      <section className="right-stack">
+        <ProviderConfigPanel
+          settings={props.providerSettings}
+          onChange={props.onProviderSettingsChange}
+          onSave={props.onProviderSettingsSave}
+        />
+        <div className="panel">
+          <div className="panel-title">
             <div>
-              <h2>创建视频生成任务</h2>
-              <p>上传参考图片，填写用于 AI 视频生成的描述和控制参数。</p>
+              <h2>任务状态</h2>
+              <p>当前任务会自动轮询直到视频生成完成。</p>
             </div>
           </div>
+          {props.activeJob ? <JobDetail job={props.activeJob} /> : <p className="empty-state">还没有任务。请先上传图片并生成视频。</p>}
+        </div>
 
-          <label className="upload-zone">
-            {preview ? <img src={preview} alt="上传预览" /> : <span>点击上传参考图片</span>}
-            <input type="file" accept="image/*" onChange={(event) => handleImageChange(event.target.files?.[0] ?? null)} />
-          </label>
-
-          <label>
-            正向提示词
-            <textarea value={form.prompt} onChange={(event) => updateForm('prompt', event.target.value)} rows={5} />
-          </label>
-
-          <label>
-            负向提示词
-            <textarea value={form.negativePrompt} onChange={(event) => updateForm('negativePrompt', event.target.value)} rows={3} />
-          </label>
-
-          <div className="two-col">
-            <label>
-              人物描述
-              <input value={form.character} onChange={(event) => updateForm('character', event.target.value)} placeholder="例如：年轻女性、写实角色" />
-            </label>
-            <label>
-              动作描述
-              <input value={form.action} onChange={(event) => updateForm('action', event.target.value)} placeholder="例如：挥手、走路、说话" />
-            </label>
-            <label>
-              表情描述
-              <input value={form.expression} onChange={(event) => updateForm('expression', event.target.value)} placeholder="例如：微笑、严肃、惊讶" />
-            </label>
-            <label>
-              镜头描述
-              <input value={form.camera} onChange={(event) => updateForm('camera', event.target.value)} />
-            </label>
-            <label>
-              风格
-              <input value={form.style} onChange={(event) => updateForm('style', event.target.value)} />
-            </label>
-            <label>
-              Seed
-              <input value={form.seed} onChange={(event) => updateForm('seed', event.target.value)} placeholder="可选" />
-            </label>
-            <label>
-              时长（秒）
-              <input type="number" min="1" max="30" value={form.duration} onChange={(event) => updateForm('duration', Number(event.target.value))} />
-            </label>
-            <label>
-              分辨率
-              <select value={form.resolution} onChange={(event) => updateForm('resolution', event.target.value)}>
-                <option value="720p">720p</option>
-                <option value="1080p">1080p</option>
-                <option value="1440p">1440p</option>
-              </select>
-            </label>
+        <div className="panel">
+          <div className="panel-title">
+            <div>
+              <h2>历史任务</h2>
+              <p>生成成功后会自动登记为源视频素材。</p>
+            </div>
           </div>
-
-          <div className="mode-group">
-            {(Object.keys(outputModeLabels) as OutputMode[]).map((mode) => (
+          <div className="job-list">
+            {props.jobs.map((job) => (
               <button
-                key={mode}
+                key={job.jobId}
+                className={job.jobId === props.activeJob?.jobId ? 'job-item active' : 'job-item'}
+                onClick={() => props.onJobSelect(job.jobId)}
                 type="button"
-                className={form.outputMode === mode ? 'mode active' : 'mode'}
-                onClick={() => updateForm('outputMode', mode)}
               >
-                {outputModeLabels[mode]}
+                <strong>{displayName(job.input.action || job.jobId)}</strong>
+                <span>{statusLabels[job.status]}</span>
               </button>
             ))}
           </div>
-
-          {error && <p className="error-text">{error}</p>}
-          <button className="primary-button" disabled={isSubmitting} type="submit">
-            {isSubmitting ? '提交中...' : '生成视频'}
-          </button>
-        </form>
-
-        <section className="right-stack">
-          <div className="card">
-            <div className="section-title">
-              <span>02</span>
-              <div>
-                <h2>任务状态</h2>
-                <p>当前任务会自动轮询直到视频生成完成。</p>
-              </div>
-            </div>
-
-            {activeJob ? (
-              <JobDetail job={activeJob} />
-            ) : (
-              <p className="empty-state">还没有任务。请先上传图片并生成视频。</p>
-            )}
-          </div>
-
-          <div className="card">
-            <div className="section-title">
-              <span>03</span>
-              <div>
-                <h2>历史任务</h2>
-                <p>选择一个任务查看输入、输出和日志。</p>
-              </div>
-            </div>
-
-            <div className="job-list">
-              {jobs.map((job) => (
-                <button
-                  key={job.jobId}
-                  className={job.jobId === activeJob?.jobId ? 'job-item active' : 'job-item'}
-                  onClick={() => setActiveJobId(job.jobId)}
-                  type="button"
-                >
-                  <strong>{job.jobId}</strong>
-                  <span>{statusLabels[job.status]}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
+        </div>
       </section>
-    </main>
+    </section>
+  );
+}
+
+function ImageToVideoPanel(props: {
+  error: string;
+  form: CreateJobRequest;
+  imagePreview: string;
+  isSubmitting: boolean;
+  providerSettings: ProviderSettings;
+  onImageChange: (file: File | null) => void;
+  onProviderSettingsChange: (settings: ProviderSettings) => void;
+  onSubmit: (event: React.FormEvent) => void;
+  updateForm: <K extends keyof CreateJobRequest>(key: K, value: CreateJobRequest[K]) => void;
+}) {
+  const selectedProvider = (props.form.provider ?? props.providerSettings.activeProvider) as VideoProviderId;
+  const selectedModelValue =
+    selectedProvider === 'jimeng'
+      ? props.providerSettings.jimeng.modelVersion
+      : selectedProvider === 'libtv'
+        ? props.providerSettings.libtv.modelName
+        : mockModelOptions[0].value;
+  const baseModelOptions = getModelOptions(selectedProvider);
+  const modelOptions = baseModelOptions.some((option) => option.value === selectedModelValue)
+    ? baseModelOptions
+    : [getCustomModelOption(selectedModelValue), ...baseModelOptions];
+  const selectedModel = getSelectedModel(selectedProvider, selectedModelValue);
+  const selectedResolution = normalizeResolutionForModel(props.form.resolution, selectedModel);
+  const estimatedCost = getResolutionCost(selectedModel, selectedResolution);
+
+  function syncModelSettings(provider: VideoProviderId, model: VideoModelOption, resolution: string = model.defaultResolution, duration = model.duration.default) {
+    const safeResolution = normalizeResolutionForModel(resolution, model);
+    const safeDuration = clampDuration(duration, model);
+
+    if (provider === 'jimeng') {
+      props.onProviderSettingsChange({
+        ...props.providerSettings,
+        activeProvider: provider,
+        jimeng: {
+          ...props.providerSettings.jimeng,
+          modelVersion: model.value,
+          videoResolution: safeResolution,
+          duration: safeDuration
+        }
+      });
+    } else if (provider === 'libtv') {
+      props.onProviderSettingsChange({
+        ...props.providerSettings,
+        activeProvider: provider,
+        libtv: {
+          ...props.providerSettings.libtv,
+          modelName: model.value,
+          modeType: model.modeType,
+          resolution: safeResolution,
+          duration: safeDuration
+        }
+      });
+    } else {
+      props.onProviderSettingsChange({ ...props.providerSettings, activeProvider: provider });
+    }
+
+    props.updateForm('provider', provider);
+    props.updateForm('resolution', safeResolution);
+    props.updateForm('duration', safeDuration);
+  }
+
+  function updateProvider(provider: VideoProviderId) {
+    const modelValue =
+      provider === 'jimeng'
+        ? props.providerSettings.jimeng.modelVersion
+        : provider === 'libtv'
+          ? props.providerSettings.libtv.modelName
+          : mockModelOptions[0].value;
+    const model = getSelectedModel(provider, modelValue);
+    const resolution =
+      provider === 'jimeng'
+        ? props.providerSettings.jimeng.videoResolution
+        : provider === 'libtv'
+          ? props.providerSettings.libtv.resolution
+          : props.form.resolution;
+    const duration =
+      provider === 'jimeng'
+        ? props.providerSettings.jimeng.duration
+        : provider === 'libtv'
+          ? props.providerSettings.libtv.duration
+          : props.form.duration;
+    syncModelSettings(provider, model, resolution, duration);
+  }
+
+  function updateModel(modelValue: string) {
+    const model = getSelectedModel(selectedProvider, modelValue);
+    syncModelSettings(selectedProvider, model, props.form.resolution, props.form.duration);
+  }
+
+  function updateDuration(duration: number) {
+    const safeDuration = clampDuration(duration, selectedModel);
+    props.updateForm('duration', safeDuration);
+    if (selectedProvider === 'jimeng') {
+      props.onProviderSettingsChange({
+        ...props.providerSettings,
+        jimeng: { ...props.providerSettings.jimeng, duration: safeDuration }
+      });
+    }
+    if (selectedProvider === 'libtv') {
+      props.onProviderSettingsChange({
+        ...props.providerSettings,
+        libtv: { ...props.providerSettings.libtv, duration: safeDuration }
+      });
+    }
+  }
+
+  function updateResolution(resolution: string) {
+    const safeResolution = normalizeResolutionForModel(resolution, selectedModel);
+    props.updateForm('resolution', safeResolution);
+    if (selectedProvider === 'jimeng') {
+      props.onProviderSettingsChange({
+        ...props.providerSettings,
+        jimeng: { ...props.providerSettings.jimeng, videoResolution: safeResolution }
+      });
+    }
+    if (selectedProvider === 'libtv') {
+      props.onProviderSettingsChange({
+        ...props.providerSettings,
+        libtv: { ...props.providerSettings.libtv, resolution: safeResolution }
+      });
+    }
+  }
+
+  function applyPromptTemplate(templateKey: PromptTemplateKey) {
+    const template = promptTemplates[templateKey];
+    props.updateForm('prompt', template.prompt);
+    props.updateForm('negativePrompt', template.negativePrompt);
+    props.updateForm('action', template.action);
+    props.updateForm('expression', template.expression);
+    props.updateForm('outputMode', template.outputMode);
+  }
+
+  return (
+    <form className="panel form-panel" onSubmit={props.onSubmit}>
+      <div className="panel-title">
+        <div>
+          <h2>图片生成驱动视频</h2>
+          <p>按顺序上传参考图、选择平台和模型、确认动作模板，然后生成可入库的 4 秒左右视频。</p>
+        </div>
+      </div>
+
+      <div className="workflow-strip">
+        <span>1 上传参考图</span>
+        <span>2 选平台和模型</span>
+        <span>3 确认动作要求</span>
+        <span>4 生成并自动入库</span>
+      </div>
+
+      <label className="upload-zone">
+        {props.imagePreview ? <img src={props.imagePreview} alt="上传预览" /> : <span>点击上传参考图片</span>}
+        <input type="file" accept="image/*" onChange={(event) => props.onImageChange(event.target.files?.[0] ?? null)} />
+      </label>
+
+      <div className="two-col">
+        <label>
+          生成平台
+          <select value={selectedProvider} onChange={(event) => updateProvider(event.target.value as VideoProviderId)}>
+            <option value="jimeng">即梦</option>
+            <option value="libtv">LibTV</option>
+            <option value="mock">测试模式</option>
+          </select>
+        </label>
+        <label>
+          生成模型
+          <select value={selectedModelValue} onChange={(event) => updateModel(event.target.value)}>
+            {modelOptions.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="model-status-card">
+        <div>
+          <span>预计积分消耗</span>
+          <strong>{estimatedCost}</strong>
+        </div>
+        <div>
+          <span>模型状态</span>
+          <strong>{selectedModel.vip ? 'VIP · ' : ''}{selectedModel.state}</strong>
+        </div>
+        <div>
+          <span>本次输出</span>
+          <strong>{props.form.duration} 秒 · {getResolutionLabel(selectedResolution)}</strong>
+        </div>
+      </div>
+      <p className="hint-text">{selectedModel.note}</p>
+
+      <div className="field-block">
+        <span className="field-title">驱动范围</span>
+        <p>先决定这段视频主要服务于面部、身体，还是两者一起驱动。</p>
+        <div className="mode-group">
+          {(Object.keys(outputModeLabels) as OutputMode[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={props.form.outputMode === mode ? 'mode active' : 'mode'}
+              onClick={() => props.updateForm('outputMode', mode)}
+            >
+              {outputModeLabels[mode]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="two-col">
+        <label>
+          动作模板
+          <select value={props.form.action ?? actionPresetOptions[0]} onChange={(event) => props.updateForm('action', event.target.value)}>
+            {props.form.action && !actionPresetOptions.includes(props.form.action) && <option value={props.form.action}>{props.form.action}</option>}
+            {actionPresetOptions.map((option) => (
+              <option key={option} value={option}>{option}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          情绪
+          <select value={props.form.expression ?? '中性'} onChange={(event) => props.updateForm('expression', event.target.value)}>
+            {props.form.expression && !emotionLabels.includes(props.form.expression) && <option value={props.form.expression}>{props.form.expression}</option>}
+            {emotionOptions.map((option) => (
+              <option key={option.label} value={option.label}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          时长（秒）
+          <input type="number" min={selectedModel.duration.min} max={selectedModel.duration.max} value={props.form.duration} onChange={(event) => updateDuration(Number(event.target.value))} />
+        </label>
+        <label>
+          分辨率
+          <select value={selectedResolution} onChange={(event) => updateResolution(event.target.value)}>
+            {selectedModel.resolutions.map((resolution) => (
+              <option key={resolution} value={resolution}>{getResolutionLabel(resolution)}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="prompt-toolbox">
+        <div>
+          <span className="field-title">提示词模板</span>
+          <p>先套模板，再按你的需求改细节；这样别人拿到页面也知道从哪里开始。</p>
+        </div>
+        <div className="chip-row">
+          {(Object.entries(promptTemplates) as Array<[PromptTemplateKey, (typeof promptTemplates)[PromptTemplateKey]]>).map(([key, template]) => (
+            <button key={key} type="button" onClick={() => applyPromptTemplate(key)}>{template.label}</button>
+          ))}
+          <button type="button" className="assist-chip" onClick={() => props.updateForm('prompt', buildOptimizedPrompt(props.form))}>
+            优化当前提示词
+          </button>
+        </div>
+      </div>
+
+      <label>
+        画面要求（提示词）
+        <textarea value={props.form.prompt} onChange={(event) => props.updateForm('prompt', event.target.value)} rows={5} />
+      </label>
+
+      <details className="fold-panel">
+        <summary>
+          <span>高级画面控制</span>
+          <small>默认可以先不改</small>
+        </summary>
+        <label>
+          排除内容
+          <textarea value={props.form.negativePrompt} onChange={(event) => props.updateForm('negativePrompt', event.target.value)} rows={3} />
+        </label>
+        <div className="two-col">
+          <label>
+            镜头
+            <input value={props.form.camera} onChange={(event) => props.updateForm('camera', event.target.value)} />
+          </label>
+          <label>
+            画面风格
+            <input value={props.form.style} onChange={(event) => props.updateForm('style', event.target.value)} />
+          </label>
+          <label>
+            随机种子（可选）
+            <input value={props.form.seed} onChange={(event) => props.updateForm('seed', event.target.value)} placeholder="不填则自动随机" />
+          </label>
+        </div>
+      </details>
+
+      {props.error && <p className="error-text">{props.error}</p>}
+      <button className="primary-button" disabled={props.isSubmitting} type="submit">
+        {props.isSubmitting ? '提交中...' : '生成视频并入库'}
+      </button>
+    </form>
+  );
+}
+
+function ManualVideoPanel({ onRefreshSourceVideos }: { onRefreshSourceVideos: () => Promise<void> }) {
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [metadata, setMetadata] = useState<MetadataFormState>(initialMetadata);
+  const [filePath, setFilePath] = useState('');
+  const [copyToLibrary, setCopyToLibrary] = useState(true);
+  const [message, setMessage] = useState('');
+  const [isUploading, setIsUploading] = useState(false);
+
+  async function handleUpload() {
+    if (!videoFile) {
+      setMessage('请先拖拽或选择一个视频文件。');
+      return;
+    }
+
+    setIsUploading(true);
+    setMessage('');
+    try {
+      await uploadSourceVideo(videoFile, metadataToInput(metadata));
+      setVideoFile(null);
+      setMetadata(initialMetadata);
+      setMessage('视频已上传并登记到源视频素材库。');
+      await onRefreshSourceVideos();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsUploading(false);
+    }
+  }
+
+  async function handleImport() {
+    if (!filePath.trim()) {
+      setMessage('请填写本地视频路径。');
+      return;
+    }
+
+    setIsUploading(true);
+    setMessage('');
+    try {
+      await importSourceVideo(filePath, metadataToInput(metadata), copyToLibrary);
+      setFilePath('');
+      setMessage('本地视频已添加到源视频素材库。');
+      await onRefreshSourceVideos();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsUploading(false);
+    }
+  }
+
+  return (
+    <section className="panel form-panel">
+      <div className="panel-title">
+        <div>
+          <h2>现成视频入库与打标</h2>
+          <p>拖拽上传视频，或填写本地视频路径，把现成素材加入源视频素材库。</p>
+        </div>
+      </div>
+
+      <label
+        className={isDragging ? 'drop-zone active' : 'drop-zone'}
+        onDragEnter={(event) => {
+          event.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragOver={(event) => event.preventDefault()}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setIsDragging(false);
+          setVideoFile(event.dataTransfer.files?.[0] ?? null);
+        }}
+      >
+        <span>{videoFile ? videoFile.name : '拖拽视频到这里，或点击选择视频'}</span>
+        <input type="file" accept="video/*" onChange={(event) => setVideoFile(event.target.files?.[0] ?? null)} />
+      </label>
+
+      <MetadataForm metadata={metadata} onChange={setMetadata} />
+
+      <div className="button-row">
+        <button className="primary-button compact" disabled={isUploading} type="button" onClick={() => void handleUpload()}>
+          上传并入库
+        </button>
+      </div>
+
+      <div className="divider" />
+
+      <label>
+        本地视频路径
+        <input value={filePath} onChange={(event) => setFilePath(event.target.value)} placeholder="例如：D:\\素材\\正脸眨眼循环.mp4" />
+      </label>
+      <label className="check-row">
+        <input type="checkbox" checked={copyToLibrary} onChange={(event) => setCopyToLibrary(event.target.checked)} />
+        复制到项目素材库目录
+      </label>
+      <div className="button-row">
+        <button className="ghost-button" disabled={isUploading} type="button" onClick={() => void handleImport()}>
+          从本地路径添加
+        </button>
+      </div>
+
+      {message && <p className="notice-text">{message}</p>}
+    </section>
+  );
+}
+
+function MetadataForm({ metadata, onChange }: { metadata: MetadataFormState; onChange: (metadata: MetadataFormState) => void }) {
+  function update<K extends keyof MetadataFormState>(key: K, value: MetadataFormState[K]) {
+    onChange({ ...metadata, [key]: value });
+  }
+
+  return (
+    <div className="metadata-grid">
+      <label>
+        素材名称
+        <input value={metadata.name} onChange={(event) => update('name', event.target.value)} placeholder="例如：正脸眨眼待机" />
+      </label>
+      <label>
+        动作名称
+        <input value={metadata.actionName} onChange={(event) => update('actionName', event.target.value)} placeholder="例如：正脸眨眼待机循环" />
+      </label>
+      <label>
+        动作类型
+        <select value={metadata.actionCategory} onChange={(event) => update('actionCategory', event.target.value)}>
+          <option value="uncategorized">未分类</option>
+          {actionCategoryOptions.map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        情绪
+        <input
+          list="emotion-options"
+          value={metadata.emotion}
+          onChange={(event) => {
+            const emotion = event.target.value;
+            onChange({
+              ...metadata,
+              emotion,
+              emotionColor: emotionLabels.includes(emotion) ? getEmotionColor(emotion) : metadata.emotionColor
+            });
+          }}
+          placeholder="可选择，也可以输入新情绪"
+        />
+        <datalist id="emotion-options">
+          {emotionOptions.map((option) => (
+            <option key={option.label} value={option.label} />
+          ))}
+        </datalist>
+      </label>
+      <label>
+        情绪颜色
+        <span className="color-input-row">
+          <input type="color" value={metadata.emotionColor} onChange={(event) => update('emotionColor', event.target.value)} />
+          <span className="emotion-badge" style={{ ['--emotion-color' as string]: metadata.emotionColor }}>{metadata.emotion || '中性'}</span>
+        </span>
+      </label>
+      <label>
+        强度
+        <select value={metadata.intensity} onChange={(event) => update('intensity', event.target.value as MotionIntensity)}>
+          {(Object.entries(intensityLabels) as Array<[MotionIntensity, string]>).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        标签
+        <input value={metadata.tags} onChange={(event) => update('tags', event.target.value)} placeholder="用逗号分隔" />
+      </label>
+      <label>
+        用途标签
+        <input value={metadata.usageTags} onChange={(event) => update('usageTags', event.target.value)} placeholder="对话中, 开场, 状态融合" />
+      </label>
+      <div className="chip-field full-span">
+        <span>常用情绪</span>
+        <div className="chip-row">
+          {emotionOptions.map((emotion) => (
+            <button
+              key={emotion.label}
+              type="button"
+              onClick={() => {
+                onChange({ ...metadata, emotion: emotion.label, emotionColor: emotion.color });
+              }}
+            >
+              <span className="chip-dot" style={{ ['--emotion-color' as string]: emotion.color }} />
+              {emotion.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="chip-field full-span">
+        <span>常用标签</span>
+        <div className="chip-row">
+          {tagSuggestions.map((tag) => (
+            <button key={tag} type="button" onClick={() => update('tags', appendListValue(metadata.tags, tag))}>{tag}</button>
+          ))}
+        </div>
+      </div>
+      <div className="chip-field full-span">
+        <span>常用用途</span>
+        <div className="chip-row">
+          {usageSuggestions.map((tag) => (
+            <button key={tag} type="button" onClick={() => update('usageTags', appendListValue(metadata.usageTags, tag))}>{tag}</button>
+          ))}
+        </div>
+      </div>
+      <label className="check-row">
+        <input type="checkbox" checked={metadata.loopable} onChange={(event) => update('loopable', event.target.checked)} />
+        首尾可循环
+      </label>
+      <label className="full-span">
+        备注
+        <textarea value={metadata.notes} onChange={(event) => update('notes', event.target.value)} rows={2} />
+      </label>
+    </div>
+  );
+}
+
+function ProviderConfigPanel({
+  settings,
+  onChange,
+  onSave,
+  defaultOpen = false
+}: {
+  settings: ProviderSettings;
+  onChange: (settings: ProviderSettings) => void;
+  onSave: (settings: ProviderSettings) => Promise<void>;
+  defaultOpen?: boolean;
+}) {
+  const [message, setMessage] = useState('');
+
+  async function handleSave() {
+    await onSave(settings);
+    setMessage('已保存。');
+  }
+
+  return (
+    <section className="panel">
+      <details className="fold-panel config-fold" open={defaultOpen}>
+        <summary>
+          <span>命令行工具（CLI）配置</span>
+          <small>这里管理平台路径和账号，配置好后可以折叠</small>
+        </summary>
+        <ProviderSettingsForm settings={settings} onChange={onChange} />
+        <button className="primary-button compact" type="button" onClick={() => void handleSave()}>
+          保存命令行工具配置
+        </button>
+        {message && <p className="notice-text">{message}</p>}
+      </details>
+    </section>
+  );
+}
+
+function ProviderSettingsForm({ settings, onChange }: { settings: ProviderSettings; onChange: (settings: ProviderSettings) => void }) {
+  const jimengModels = jimengModelOptions.some((option) => option.value === settings.jimeng.modelVersion)
+    ? jimengModelOptions
+    : [getCustomModelOption(settings.jimeng.modelVersion), ...jimengModelOptions];
+  const libTvModels = libtvModelOptions.some((option) => option.value === settings.libtv.modelName)
+    ? libtvModelOptions
+    : [getCustomModelOption(settings.libtv.modelName), ...libtvModelOptions];
+  const activeJimengModel = getSelectedModel('jimeng', settings.jimeng.modelVersion);
+  const activeLibTvModel = getSelectedModel('libtv', settings.libtv.modelName);
+
+  function updateJimeng<K extends keyof ProviderSettings['jimeng']>(key: K, value: ProviderSettings['jimeng'][K]) {
+    onChange({ ...settings, jimeng: { ...settings.jimeng, [key]: value } });
+  }
+
+  function updateLibTv<K extends keyof ProviderSettings['libtv']>(key: K, value: ProviderSettings['libtv'][K]) {
+    onChange({ ...settings, libtv: { ...settings.libtv, [key]: value } });
+  }
+
+  function updateLibTvModel(modelName: string) {
+    const option = getSelectedModel('libtv', modelName);
+    onChange({
+      ...settings,
+      libtv: {
+        ...settings.libtv,
+        modelName,
+        modeType: option.modeType,
+        resolution: normalizeResolutionForModel(settings.libtv.resolution, option),
+        duration: clampDuration(settings.libtv.duration, option)
+      }
+    });
+  }
+
+  function updateJimengModel(modelVersion: string) {
+    const option = getSelectedModel('jimeng', modelVersion);
+    onChange({
+      ...settings,
+      jimeng: {
+        ...settings.jimeng,
+        modelVersion,
+        videoResolution: normalizeResolutionForModel(settings.jimeng.videoResolution, option),
+        duration: clampDuration(settings.jimeng.duration, option)
+      }
+    });
+  }
+
+  return (
+    <div className="provider-form">
+      <label>
+        默认生成平台
+        <select value={settings.activeProvider} onChange={(event) => onChange({ ...settings, activeProvider: event.target.value as VideoProviderId })}>
+          <option value="jimeng">即梦</option>
+          <option value="libtv">LibTV</option>
+          <option value="mock">测试模式</option>
+        </select>
+      </label>
+
+      <div className="config-section">
+        <h3>即梦</h3>
+        <div className="two-col">
+          <label>
+            命令行工具路径
+            <input value={settings.jimeng.cliPath} onChange={(event) => updateJimeng('cliPath', event.target.value)} />
+          </label>
+          <label>
+            活跃账号
+            <select value={settings.jimeng.activeAccountId} onChange={(event) => updateJimeng('activeAccountId', event.target.value)}>
+              {settings.jimeng.accounts.map((account) => (
+                <option key={account.id} value={account.id}>{account.name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            低消耗模型
+            <select value={settings.jimeng.modelVersion} onChange={(event) => updateJimengModel(event.target.value)}>
+              {jimengModels.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}{option.vip ? ' · VIP' : ''}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            视频清晰度
+            <select value={settings.jimeng.videoResolution} onChange={(event) => updateJimeng('videoResolution', event.target.value)}>
+              {activeJimengModel.resolutions.map((resolution) => (
+                <option key={resolution} value={resolution}>{getResolutionLabel(resolution)} · {getResolutionCost(activeJimengModel, resolution)}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {settings.jimeng.accounts.map((account, index) => (
+          <div className="account-row" key={account.id}>
+            <input
+              value={account.name}
+              onChange={(event) => {
+                const accounts = [...settings.jimeng.accounts];
+                accounts[index] = { ...account, name: event.target.value };
+                updateJimeng('accounts', accounts);
+              }}
+            />
+            <input
+              value={account.configDir ?? ''}
+              onChange={(event) => {
+                const accounts = [...settings.jimeng.accounts];
+                accounts[index] = { ...account, configDir: event.target.value };
+                updateJimeng('accounts', accounts);
+              }}
+              placeholder="可选：账号配置目录"
+            />
+          </div>
+        ))}
+      </div>
+
+      <div className="config-section">
+        <h3>LibTV</h3>
+        <div className="two-col">
+          <label>
+            命令行工具路径
+            <input value={settings.libtv.cliPath} onChange={(event) => updateLibTv('cliPath', event.target.value)} />
+          </label>
+          <label>
+            登录配置目录
+            <input value={settings.libtv.configDir ?? ''} onChange={(event) => updateLibTv('configDir', event.target.value)} placeholder="可选：留空使用默认登录状态" />
+          </label>
+          <label>
+            画布编号
+            <input value={settings.libtv.projectUuid ?? ''} onChange={(event) => updateLibTv('projectUuid', event.target.value)} placeholder="不填则自动创建" />
+          </label>
+          <label>
+            模型名称
+            <select value={settings.libtv.modelName} onChange={(event) => updateLibTvModel(event.target.value)}>
+              {libTvModels.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}{option.vip ? ' · VIP' : ''}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            模式
+            <select value={settings.libtv.modeType} onChange={(event) => updateLibTv('modeType', event.target.value)}>
+              <option value="singleImage2video">单张图片生成视频</option>
+            </select>
+          </label>
+          <label>
+            分辨率
+            <select value={settings.libtv.resolution} onChange={(event) => updateLibTv('resolution', event.target.value)}>
+              {activeLibTvModel.resolutions.map((resolution) => (
+                <option key={resolution} value={resolution}>{getResolutionLabel(resolution)} · {getResolutionCost(activeLibTvModel, resolution)}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            时长
+            <input type="number" min={activeLibTvModel.duration.min} max={activeLibTvModel.duration.max} value={settings.libtv.duration} onChange={(event) => updateLibTv('duration', clampDuration(Number(event.target.value), activeLibTvModel))} />
+          </label>
+          <label className="check-row">
+            <input type="checkbox" checked={settings.libtv.enableSound} onChange={(event) => updateLibTv('enableSound', event.target.checked)} />
+            生成声音
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SourceVideosPage({
+  assets,
+  selectedAsset,
+  onAssetSelect,
+  onAssetUpdated,
+  onOpenStage1
+}: {
+  assets: SourceVideoAsset[];
+  selectedAsset?: SourceVideoAsset;
+  onAssetSelect: (assetId: string) => void;
+  onAssetUpdated: (asset: SourceVideoAsset) => void;
+  onOpenStage1: () => void;
+}) {
+  const [activeFilter, setActiveFilter] = useState<SourceFilterKey>('all');
+  const [search, setSearch] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<SourceVideoSourceType | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<SourceVideoStatus | 'all'>('all');
+
+  const filteredAssets = useMemo(
+    () =>
+      assets.filter((asset) => {
+        const sourceMatches = sourceFilter === 'all' || asset.sourceType === sourceFilter;
+        const statusMatches = statusFilter === 'all' || asset.status === statusFilter;
+        return sourceMatches && statusMatches && matchesSourceFilter(asset, activeFilter) && matchesSearch(asset, search);
+      }),
+    [activeFilter, assets, search, sourceFilter, statusFilter]
+  );
+
+  function playPreview(event: React.MouseEvent<HTMLButtonElement>) {
+    const video = event.currentTarget.querySelector('video');
+    void video?.play().catch(() => undefined);
+  }
+
+  function pausePreview(event: React.MouseEvent<HTMLButtonElement>) {
+    const video = event.currentTarget.querySelector('video');
+    if (video) {
+      video.pause();
+      video.currentTime = 0;
+    }
+  }
+
+  return (
+    <section className="source-layout">
+      <div className="panel source-main">
+        <div className="panel-title">
+          <div>
+            <h2>源视频素材库</h2>
+            <p>源视频素材就是还没有送去转换动作的视频原料，可以按面部、身体、待机循环来浏览。</p>
+          </div>
+          <button type="button" className="primary-button compact" onClick={onOpenStage1}>
+            添加素材
+          </button>
+        </div>
+
+        <div className="source-tabs">
+          {sourceFilterOptions.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              className={activeFilter === option.key ? 'active' : ''}
+              onClick={() => setActiveFilter(option.key)}
+            >
+              <span>{option.label}</span>
+              <small>{assets.filter((asset) => matchesSourceFilter(asset, option.key)).length}</small>
+            </button>
+          ))}
+        </div>
+
+        <div className="toolbar-row">
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索动作名、标签、情绪" />
+          <select value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value as SourceVideoSourceType | 'all')}>
+            <option value="all">全部来源</option>
+            <option value="ai_generated">平台生成</option>
+            <option value="upload">拖拽上传</option>
+            <option value="linked_file">本地导入</option>
+          </select>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as SourceVideoStatus | 'all')}>
+            <option value="all">全部状态</option>
+            {(Object.entries(sourceStatusLabels) as Array<[SourceVideoStatus, string]>).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+        </div>
+
+        {filteredAssets.length ? (
+          <div className="asset-grid">
+            {filteredAssets.map((asset) => (
+              <button
+                className={selectedAsset?.id === asset.id ? 'asset-card active' : 'asset-card'}
+                key={asset.id}
+                onClick={() => onAssetSelect(asset.id)}
+                onMouseEnter={playPreview}
+                onMouseLeave={pausePreview}
+                type="button"
+              >
+                <span className="asset-thumb">
+                  <video
+                    src={absoluteMediaUrl(asset.videoUrl)}
+                    muted
+                    loop
+                    playsInline
+                    preload="metadata"
+                  />
+                  <span className="asset-duration">{formatDuration(asset.metadata?.duration)}</span>
+                </span>
+                <span className="asset-card-body">
+                  <strong>{displayName(asset.name)}</strong>
+                  <small className="asset-meta-line">
+                    <span>{getActionCategoryLabel(asset.actionCategory)}</span>
+                    <span className="emotion-badge compact" style={{ ['--emotion-color' as string]: asset.emotionColor ?? getEmotionColor(asset.emotion ? displayTag(asset.emotion) : '中性') }}>
+                      {asset.emotion ? displayTag(asset.emotion) : '未填情绪'}
+                    </span>
+                    <span>{intensityLabels[asset.intensity]}</span>
+                  </small>
+                  <span className="tag-list">
+                    {(asset.tags.length ? asset.tags : [sourceTypeLabels[asset.sourceType]]).slice(0, 4).map((tag) => (
+                      <em key={tag}>{displayTag(tag)}</em>
+                    ))}
+                  </span>
+                  <span className="asset-card-footer">
+                    <span>{getProviderLabel(asset.provider)}</span>
+                    <span>{sourceStatusLabels[asset.status]}</span>
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-table">还没有符合条件的源视频素材。可以去“第一阶段视频驱动”生成或上传一个视频。</div>
+        )}
+      </div>
+
+      <AssetInspector asset={selectedAsset} onAssetUpdated={onAssetUpdated} />
+    </section>
+  );
+}
+
+function AssetInspector({ asset, onAssetUpdated }: { asset?: SourceVideoAsset; onAssetUpdated: (asset: SourceVideoAsset) => void }) {
+  const [metadata, setMetadata] = useState<MetadataFormState>(initialMetadata);
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    if (asset) {
+      setMetadata(assetToMetadata(asset));
+      setMessage('');
+    }
+  }, [asset]);
+
+  if (!asset) {
+    return (
+      <section className="panel inspector">
+        <p className="empty-state">选择一个素材查看详情。</p>
+      </section>
+    );
+  }
+
+  const currentAsset = asset;
+
+  async function handleSave() {
+    const updated = await updateSourceVideo(currentAsset.id, metadataToInput(metadata));
+    onAssetUpdated(updated);
+    setMessage('素材标签已保存。');
+  }
+
+  async function handleOpenFolder() {
+    await openSourceVideoFolder(currentAsset.id);
+  }
+
+  return (
+    <section className="panel inspector">
+      <div className="panel-title">
+        <div>
+          <h2>素材详情</h2>
+          <p>打标会影响后续筛选、批量转换和智能动作选择。</p>
+        </div>
+      </div>
+      <video className="asset-video" src={absoluteMediaUrl(currentAsset.videoUrl)} controls />
+
+      <div className="asset-summary-grid">
+        <div>
+          <span>来源</span>
+          <strong>{sourceTypeLabels[currentAsset.sourceType]}</strong>
+        </div>
+        <div>
+          <span>平台</span>
+          <strong>{getProviderLabel(currentAsset.provider)}</strong>
+        </div>
+        <div>
+          <span>状态</span>
+          <strong>{sourceStatusLabels[currentAsset.status]}</strong>
+        </div>
+        <div>
+          <span>视频信息</span>
+          <strong>{formatDuration(currentAsset.metadata?.duration)}</strong>
+          <small>{formatVideoMeta(currentAsset)}</small>
+        </div>
+      </div>
+
+      <details className="fold-panel metadata-fold" open>
+        <summary>
+          <span>打标信息</span>
+          <small>用于后续筛选和批量转换</small>
+        </summary>
+        <MetadataForm metadata={metadata} onChange={setMetadata} />
+      </details>
+
+      <div className="button-row">
+        <button className="primary-button compact" type="button" onClick={() => void handleSave()}>
+          保存打标
+        </button>
+        <button className="ghost-button" type="button" onClick={() => void handleOpenFolder()}>
+          在资源管理器中显示
+        </button>
+      </div>
+
+      <details className="fold-panel path-fold">
+        <summary>
+          <span>文件与来源信息</span>
+          <small>本地路径、生成任务和提示词</small>
+        </summary>
+        <div className="path-box">{currentAsset.videoPath}</div>
+        {currentAsset.originalPath && <div className="path-box">原始来源：{currentAsset.originalPath}</div>}
+        {currentAsset.generationJobId && <div className="path-box">生成任务：{currentAsset.generationJobId}</div>}
+        {currentAsset.prompt && <div className="prompt-box">提示词：{currentAsset.prompt}</div>}
+      </details>
+      {message && <p className="notice-text">{message}</p>}
+    </section>
+  );
+}
+
+function SettingsPage({
+  settings,
+  message,
+  onChange,
+  onSave
+}: {
+  settings: ProviderSettings;
+  message: string;
+  onChange: (settings: ProviderSettings) => void;
+  onSave: (settings: ProviderSettings) => Promise<void>;
+}) {
+  return (
+    <section className="panel">
+      <div className="panel-title">
+        <div>
+          <h2>设置</h2>
+          <p>集中管理视频生成平台、账号槽、虚幻引擎路径和本地存储位置。</p>
+        </div>
+      </div>
+      <ProviderSettingsForm settings={settings} onChange={onChange} />
+      <button className="primary-button compact" type="button" onClick={() => void onSave(settings)}>
+        保存设置
+      </button>
+      {message && <p className="notice-text">{message}</p>}
+    </section>
+  );
+}
+
+function PlaceholderPage({ title, kind }: { title: string; kind: string }) {
+  return (
+    <section className="panel placeholder-panel">
+      <div>
+        <p className="eyebrow">{kind}</p>
+        <h2>{title}模块壳子已就位</h2>
+        <p>第一阶段素材池跑通后，这里会接虚幻引擎转换任务、动作资产和智能规则。</p>
+      </div>
+    </section>
   );
 }
 
@@ -297,16 +2283,9 @@ function JobDetail({ job }: { job: JobRecord }) {
         </div>
       </div>
 
-      <div className="asset-box">
-        <h3>UE 阶段预留</h3>
-        <p>目标目录：{job.outputs.ueTargetFolder}</p>
-        <p>面部资产：{job.outputs.faceAssets.length ? job.outputs.faceAssets.join(', ') : '待接入'}</p>
-        <p>身体资产：{job.outputs.bodyAssets.length ? job.outputs.bodyAssets.join(', ') : '待接入'}</p>
-      </div>
-
       {job.error && <p className="error-text">{job.error}</p>}
 
-      <details>
+      <details className="fold-panel">
         <summary>任务日志</summary>
         <ul className="logs">
           {job.logs.map((log, index) => (
@@ -314,6 +2293,46 @@ function JobDetail({ job }: { job: JobRecord }) {
           ))}
         </ul>
       </details>
+    </div>
+  );
+}
+
+function MetricCard({ label, value, hint }: { label: string; value: number; hint: string }) {
+  return (
+    <article className="metric-card">
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{hint}</small>
+    </article>
+  );
+}
+
+function PipelineStep({ title, description, status }: { title: string; description: string; status: string }) {
+  return (
+    <article className="pipeline-step">
+      <span>{status}</span>
+      <strong>{title}</strong>
+      <p>{description}</p>
+    </article>
+  );
+}
+
+function JobMiniList({ jobs }: { jobs: JobRecord[] }) {
+  if (!jobs.length) {
+    return <p className="empty-state">还没有任务。</p>;
+  }
+
+  return (
+    <div className="mini-list">
+      {jobs.map((job) => (
+        <div key={job.jobId} className="mini-row">
+          <span>
+            <strong>{displayName(job.input.action || job.jobId)}</strong>
+            <small>{new Date(job.createdAt).toLocaleString()}</small>
+          </span>
+          <em>{statusLabels[job.status]}</em>
+        </div>
+      ))}
     </div>
   );
 }

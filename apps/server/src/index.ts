@@ -4,6 +4,9 @@ import path from 'node:path';
 import { config } from './config.js';
 import { initStorage } from './services/jobStore.js';
 import { jobsRouter } from './routes/jobs.js';
+import { providerSettingsRouter } from './routes/providerSettings.js';
+import { sourceVideosRouter } from './routes/sourceVideos.js';
+import { getProviderSettings } from './services/providerSettingsStore.js';
 
 await initStorage();
 
@@ -15,11 +18,18 @@ app.use('/media/uploads', express.static(config.storage.uploads));
 app.use('/media/videos', express.static(config.storage.videos));
 app.use('/media/exports', express.static(config.storage.exports));
 
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, provider: config.videoProvider });
+app.get('/api/health', async (_req, res, next) => {
+  try {
+    const settings = await getProviderSettings();
+    res.json({ ok: true, provider: settings.activeProvider });
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.use('/api/jobs', jobsRouter);
+app.use('/api/provider-settings', providerSettingsRouter);
+app.use('/api/source-videos', sourceVideosRouter);
 
 app.use(express.static(path.resolve(config.repoRoot, 'apps/web/dist')));
 

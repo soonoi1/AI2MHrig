@@ -5,6 +5,8 @@ import { config } from '../config.js';
 import { createVideoAdapter } from '../adapters/index.js';
 import { createJobRecord, withStatus } from './jobModel.js';
 import { saveJob } from './jobStore.js';
+import { getProviderSettings } from './providerSettingsStore.js';
+import { registerGeneratedSourceVideo } from './sourceVideoStore.js';
 
 function createJobId() {
   const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
@@ -44,7 +46,9 @@ async function runVideoGeneration(initialJob: JobRecord) {
   await saveJob(job);
 
   try {
-    const adapter = createVideoAdapter();
+    const providerSettings = await getProviderSettings();
+    const provider = job.input.provider ?? providerSettings.activeProvider;
+    const adapter = createVideoAdapter(provider, providerSettings);
     const result = await adapter.generate(job);
 
     job = {
@@ -58,6 +62,7 @@ async function runVideoGeneration(initialJob: JobRecord) {
     };
 
     await saveJob(job);
+    await registerGeneratedSourceVideo({ job, provider });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     job = {

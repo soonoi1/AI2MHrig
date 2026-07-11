@@ -40,15 +40,17 @@ export const config = {
   publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'http://localhost:8787',
   videoProvider: process.env.VIDEO_PROVIDER ?? 'mock',
   jimeng: {
-    cliPath: process.env.JIMENG_CLI_PATH ?? 'jimeng',
-    shell: process.env.JIMENG_SHELL ?? 'bash',
+    cliPath: process.env.JIMENG_CLI_PATH ?? 'dreamina',
+    shell: process.env.JIMENG_SHELL ?? '',
     timeoutMs: Number(process.env.JIMENG_TIMEOUT_MS ?? 1_800_000)
   },
   storage: {
     root: path.resolve(repoRoot, 'storage'),
     uploads: path.resolve(repoRoot, 'storage/uploads'),
     videos: path.resolve(repoRoot, 'storage/videos'),
+    sourceVideos: path.resolve(repoRoot, 'storage/source-videos'),
     jobs: path.resolve(repoRoot, 'storage/jobs'),
-    exports: path.resolve(repoRoot, 'storage/exports')
+    exports: path.resolve(repoRoot, 'storage/exports'),
+    appConfig: path.resolve(repoRoot, 'storage/app-config')
   }
 };

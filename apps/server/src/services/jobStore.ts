@@ -7,8 +7,10 @@ async function ensureStorage() {
   await Promise.all([
     fs.mkdir(config.storage.uploads, { recursive: true }),
     fs.mkdir(config.storage.videos, { recursive: true }),
+    fs.mkdir(config.storage.sourceVideos, { recursive: true }),
     fs.mkdir(config.storage.jobs, { recursive: true }),
-    fs.mkdir(config.storage.exports, { recursive: true })
+    fs.mkdir(config.storage.exports, { recursive: true }),
+    fs.mkdir(config.storage.appConfig, { recursive: true })
   ]);
 }
 

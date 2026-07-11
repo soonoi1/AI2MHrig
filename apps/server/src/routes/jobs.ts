@@ -54,6 +54,7 @@ jobsRouter.post('/', upload.single('image'), async (req, res, next) => {
 
     const body = req.body as Record<string, string>;
     const request: CreateJobRequest = {
+      provider: (body.provider as CreateJobRequest['provider']) || undefined,
       prompt: body.prompt?.trim() ?? '',
       negativePrompt: body.negativePrompt?.trim() || undefined,
       character: body.character?.trim() || undefined,
@@ -74,6 +75,11 @@ jobsRouter.post('/', upload.single('image'), async (req, res, next) => {
 
     if (!['face', 'body', 'face_and_body'].includes(request.outputMode)) {
       res.status(400).json({ error: 'outputMode 无效。' });
+      return;
+    }
+
+    if (request.provider && !['mock', 'jimeng', 'libtv'].includes(request.provider)) {
+      res.status(400).json({ error: 'provider 无效。' });
       return;
     }
 

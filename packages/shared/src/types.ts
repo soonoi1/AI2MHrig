@@ -7,6 +7,10 @@ export type JobStatus =
   | 'failed';
 
 export type OutputMode = 'face' | 'body' | 'face_and_body';
+export type VideoProviderId = 'mock' | 'jimeng' | 'libtv';
+export type SourceVideoSourceType = 'upload' | 'ai_generated' | 'linked_file';
+export type SourceVideoStatus = 'draft' | 'ready' | 'generated' | 'uploaded' | 'converted' | 'failed' | 'rejected';
+export type MotionIntensity = 'low' | 'medium' | 'high';
 
 export type PipelineStageKey = 'video' | 'ue_validation' | 'ue_automation';
 
@@ -18,6 +22,7 @@ export interface StageState {
 }
 
 export interface CreateJobRequest {
+  provider?: VideoProviderId;
   prompt: string;
   negativePrompt?: string;
   character?: string;
@@ -68,4 +73,103 @@ export interface JobsResponse {
 export interface HealthResponse {
   ok: boolean;
   provider: string;
+}
+
+export interface SourceVideoAsset {
+  id: string;
+  name: string;
+  sourceType: SourceVideoSourceType;
+  provider?: VideoProviderId | 'manual';
+  videoPath: string;
+  videoUrl: string;
+  originalPath?: string;
+  referenceImagePath?: string;
+  referenceImageUrl?: string;
+  generationJobId?: string;
+  prompt?: string;
+  negativePrompt?: string;
+  actionName: string;
+  actionCategory: string;
+  tags: string[];
+  emotion?: string;
+  emotionColor?: string;
+  intensity: MotionIntensity;
+  usageTags: string[];
+  loopable: boolean;
+  status: SourceVideoStatus;
+  notes?: string;
+  metadata?: {
+    width?: number;
+    height?: number;
+    fps?: number;
+    duration?: number;
+    frameCount?: number;
+    format?: string;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SourceVideoMetadataInput {
+  name?: string;
+  actionName?: string;
+  actionCategory?: string;
+  tags?: string[];
+  emotion?: string;
+  emotionColor?: string;
+  intensity?: MotionIntensity;
+  usageTags?: string[];
+  loopable?: boolean;
+  notes?: string;
+  status?: SourceVideoStatus;
+}
+
+export interface SourceVideosResponse {
+  assets: SourceVideoAsset[];
+}
+
+export interface SourceVideoResponse {
+  asset: SourceVideoAsset;
+}
+
+export interface JimengAccountConfig {
+  id: string;
+  name: string;
+  configDir?: string;
+  notes?: string;
+}
+
+export interface JimengProviderConfig {
+  cliPath: string;
+  shell?: string;
+  timeoutMs: number;
+  activeAccountId: string;
+  accounts: JimengAccountConfig[];
+  modelVersion: string;
+  videoResolution: string;
+  duration: number;
+}
+
+export interface LibTvProviderConfig {
+  cliPath: string;
+  configDir?: string;
+  workspaceId?: string;
+  projectUuid?: string;
+  modelName: string;
+  modeType: string;
+  ratio: string;
+  resolution: string;
+  duration: number;
+  enableSound: boolean;
+  count: number;
+}
+
+export interface ProviderSettings {
+  activeProvider: VideoProviderId;
+  jimeng: JimengProviderConfig;
+  libtv: LibTvProviderConfig;
+}
+
+export interface ProviderSettingsResponse {
+  settings: ProviderSettings;
 }
