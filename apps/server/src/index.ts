@@ -5,6 +5,7 @@ import { config } from './config.js';
 import { initStorage } from './services/jobStore.js';
 import { jobsRouter } from './routes/jobs.js';
 import { providerSettingsRouter } from './routes/providerSettings.js';
+import { referenceImagesRouter } from './routes/referenceImages.js';
 import { sourceVideosRouter } from './routes/sourceVideos.js';
 import { getProviderSettings } from './services/providerSettingsStore.js';
 
@@ -29,6 +30,7 @@ app.get('/api/health', async (_req, res, next) => {
 
 app.use('/api/jobs', jobsRouter);
 app.use('/api/provider-settings', providerSettingsRouter);
+app.use('/api/reference-images', referenceImagesRouter);
 app.use('/api/source-videos', sourceVideosRouter);
 
 app.use(express.static(path.resolve(config.repoRoot, 'apps/web/dist')));

@@ -11,6 +11,9 @@ export type VideoProviderId = 'mock' | 'jimeng' | 'libtv';
 export type SourceVideoSourceType = 'upload' | 'ai_generated' | 'linked_file';
 export type SourceVideoStatus = 'draft' | 'ready' | 'generated' | 'uploaded' | 'converted' | 'failed' | 'rejected';
 export type MotionIntensity = 'low' | 'medium' | 'high';
+export type ReferenceImageSourceType = 'libtv_generated' | 'upload' | 'linked_file';
+export type ReferenceImageShotType = 'face' | 'portrait' | 'half_body' | 'full_body';
+export type ReferenceImageStatus = 'draft' | 'ready' | 'used_for_video' | 'rejected';
 
 export type PipelineStageKey = 'video' | 'ue_validation' | 'ue_automation';
 
@@ -132,6 +135,88 @@ export interface SourceVideoResponse {
   asset: SourceVideoAsset;
 }
 
+export interface ReferenceImageAsset {
+  id: string;
+  name: string;
+  sourceType: ReferenceImageSourceType;
+  provider?: VideoProviderId | 'manual';
+  imagePath: string;
+  imageUrl: string;
+  originalPath?: string;
+  prompt?: string;
+  negativePrompt?: string;
+  shotType: ReferenceImageShotType;
+  ageGroup: string;
+  gender: string;
+  ethnicity: string;
+  skinTone: string;
+  hairStyle: string;
+  hairColor: string;
+  faceShape: string;
+  bodyType: string;
+  style: string;
+  camera: string;
+  lighting: string;
+  clothing: string;
+  background: string;
+  tags: string[];
+  usageTags: string[];
+  status: ReferenceImageStatus;
+  notes?: string;
+  metadata?: {
+    width?: number;
+    height?: number;
+    format?: string;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReferenceImageMetadataInput {
+  name?: string;
+  shotType?: ReferenceImageShotType;
+  ageGroup?: string;
+  gender?: string;
+  ethnicity?: string;
+  skinTone?: string;
+  hairStyle?: string;
+  hairColor?: string;
+  faceShape?: string;
+  bodyType?: string;
+  style?: string;
+  camera?: string;
+  lighting?: string;
+  clothing?: string;
+  background?: string;
+  tags?: string[];
+  usageTags?: string[];
+  status?: ReferenceImageStatus;
+  notes?: string;
+}
+
+export interface ReferenceImagesResponse {
+  assets: ReferenceImageAsset[];
+}
+
+export interface ReferenceImageResponse {
+  asset: ReferenceImageAsset;
+}
+
+export interface GenerateReferenceImagesRequest extends ReferenceImageMetadataInput {
+  prompt?: string;
+  negativePrompt?: string;
+  modelName?: string;
+  ratio?: string;
+  quality?: string;
+  resolution?: string;
+  count?: number;
+}
+
+export interface GenerateReferenceImagesResponse {
+  assets: ReferenceImageAsset[];
+  logs: string[];
+}
+
 export interface JimengAccountConfig {
   id: string;
   name: string;
@@ -156,6 +241,11 @@ export interface LibTvProviderConfig {
   workspaceId?: string;
   projectUuid?: string;
   modelName: string;
+  imageModelName: string;
+  imageRatio: string;
+  imageQuality: string;
+  imageResolution: string;
+  imageCount: number;
   modeType: string;
   ratio: string;
   resolution: string;

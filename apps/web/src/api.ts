@@ -1,11 +1,17 @@
 import type {
   CreateJobRequest,
   CreateJobResponse,
+  GenerateReferenceImagesRequest,
+  GenerateReferenceImagesResponse,
   HealthResponse,
   JobRecord,
   JobsResponse,
   ProviderSettings,
   ProviderSettingsResponse,
+  ReferenceImageAsset,
+  ReferenceImageMetadataInput,
+  ReferenceImageResponse,
+  ReferenceImagesResponse,
   SourceVideoAsset,
   SourceVideoMetadataInput,
   SourceVideoResponse,
@@ -166,7 +172,100 @@ export async function openSourceVideoFolder(assetId: string): Promise<void> {
   }
 }
 
-function appendMetadata(formData: FormData, metadata: SourceVideoMetadataInput) {
+export async function listReferenceImages(): Promise<ReferenceImageAsset[]> {
+  const response = await fetch(`${API_ROOT}/reference-images`);
+  if (!response.ok) {
+    throw new Error('人物镜头图库加载失败');
+  }
+  const payload = (await response.json()) as ReferenceImagesResponse;
+  return payload.assets;
+}
+
+export async function generateReferenceImages(input: GenerateReferenceImagesRequest): Promise<GenerateReferenceImagesResponse> {
+  const response = await fetch(`${API_ROOT}/reference-images/generate`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(input)
+  });
+
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '人物镜头图生成失败');
+  }
+
+  return response.json() as Promise<GenerateReferenceImagesResponse>;
+}
+
+export async function uploadReferenceImage(file: File, metadata: ReferenceImageMetadataInput): Promise<ReferenceImageAsset> {
+  const formData = new FormData();
+  formData.set('image', file);
+  appendMetadata(formData, metadata);
+
+  const response = await fetch(`${API_ROOT}/reference-images/upload`, {
+    method: 'POST',
+    body: formData
+  });
+
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '人物镜头图上传失败');
+  }
+
+  const payload = (await response.json()) as ReferenceImageResponse;
+  return payload.asset;
+}
+
+export async function importReferenceImage(filePath: string, metadata: ReferenceImageMetadataInput, copyToLibrary: boolean): Promise<ReferenceImageAsset> {
+  const response = await fetch(`${API_ROOT}/reference-images/import`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      ...metadata,
+      filePath,
+      copyToLibrary
+    })
+  });
+
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '人物镜头图路径导入失败');
+  }
+
+  const payload = (await response.json()) as ReferenceImageResponse;
+  return payload.asset;
+}
+
+export async function updateReferenceImage(assetId: string, metadata: ReferenceImageMetadataInput): Promise<ReferenceImageAsset> {
+  const response = await fetch(`${API_ROOT}/reference-images/${assetId}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(metadata)
+  });
+
+  if (!response.ok) {
+    throw new Error('人物镜头图信息保存失败');
+  }
+
+  const payload = (await response.json()) as ReferenceImageResponse;
+  return payload.asset;
+}
+
+export async function openReferenceImageFolder(assetId: string): Promise<void> {
+  const response = await fetch(`${API_ROOT}/reference-images/${assetId}/open-folder`, {
+    method: 'POST'
+  });
+  if (!response.ok) {
+    throw new Error('打开资源管理器失败');
+  }
+}
+
+function appendMetadata(formData: FormData, metadata: SourceVideoMetadataInput | ReferenceImageMetadataInput) {
   Object.entries(metadata).forEach(([key, value]) => {
     if (value === undefined || value === '') {
       return;

@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import type {
   CreateJobRequest,
+  GenerateReferenceImagesRequest,
   JobRecord,
   MotionIntensity,
   OutputMode,
   ProviderSettings,
+  ReferenceImageAsset,
+  ReferenceImageMetadataInput,
+  ReferenceImageShotType,
+  ReferenceImageSourceType,
+  ReferenceImageStatus,
   SourceVideoAsset,
   SourceVideoMetadataInput,
   SourceVideoSourceType,
@@ -16,18 +22,25 @@ import {
   getHealth,
   getJob,
   getProviderSettings,
+  generateReferenceImages,
+  importReferenceImage,
   importSourceVideo,
   listJobs,
+  listReferenceImages,
   listSourceVideos,
+  openReferenceImageFolder,
   openSourceVideoFolder,
   saveProviderSettings,
+  updateReferenceImage,
   updateSourceVideo,
+  uploadReferenceImage,
   uploadSourceVideo
 } from './api';
 import './styles.css';
 
 type PageKey =
   | 'dashboard'
+  | 'referenceImages'
   | 'stage1'
   | 'sourceVideos'
   | 'conversionQueue'
@@ -54,7 +67,40 @@ type MetadataFormState = {
   notes: string;
 };
 
+type ReferenceImageFormState = {
+  name: string;
+  shotType: ReferenceImageShotType;
+  ageGroup: string;
+  gender: string;
+  ethnicity: string;
+  skinTone: string;
+  hairStyle: string;
+  hairColor: string;
+  faceShape: string;
+  bodyType: string;
+  style: string;
+  camera: string;
+  lighting: string;
+  clothing: string;
+  background: string;
+  tags: string;
+  usageTags: string;
+  status: ReferenceImageStatus;
+  notes: string;
+};
+
+type ReferenceGenerateState = ReferenceImageFormState & {
+  prompt: string;
+  negativePrompt: string;
+  modelName: string;
+  ratio: string;
+  quality: string;
+  resolution: string;
+  count: number;
+};
+
 type SourceFilterKey = 'all' | 'face' | 'body' | 'face_body' | 'idle' | 'gesture' | 'uncategorized';
+type ReferenceFilterKey = 'all' | ReferenceImageShotType | 'ready' | 'generated' | 'manual';
 type ResolutionOption = '480p' | '720p' | '1080p' | '4k';
 type PromptTemplateKey = 'idleFace' | 'smileLoop' | 'talkingSupport' | 'bodyIdle' | 'gestureExplain';
 
@@ -76,8 +122,26 @@ type VideoModelOption = {
   note: string;
 };
 
+type ImageModelOption = {
+  value: string;
+  label: string;
+  vendor: string;
+  qualities: string[];
+  resolutions: string[];
+  ratios: string[];
+  counts: number[];
+  defaultQuality: string;
+  defaultResolution: string;
+  defaultRatio: string;
+  defaultCount: number;
+  state: string;
+  costHint: string;
+  note: string;
+};
+
 const navItems: NavItem[] = [
   { key: 'dashboard', label: '总览', description: '项目运行概况' },
+  { key: 'referenceImages', label: '人物镜头图库', description: '生成人物参考图片' },
   { key: 'stage1', label: '第一阶段视频驱动', description: '生成视频 / 上传视频' },
   { key: 'sourceVideos', label: '源视频素材库', description: '待转换的视频原料' },
   { key: 'conversionQueue', label: '转换队列', description: '虚幻引擎批量转换任务' },
@@ -114,6 +178,26 @@ const sourceStatusLabels: Record<SourceVideoStatus, string> = {
   uploaded: '上传完成',
   converted: '已转换',
   failed: '失败',
+  rejected: '弃用'
+};
+
+const referenceSourceTypeLabels: Record<ReferenceImageSourceType, string> = {
+  libtv_generated: 'LibTV 生成',
+  upload: '手动上传',
+  linked_file: '本地导入'
+};
+
+const referenceShotTypeLabels: Record<ReferenceImageShotType, string> = {
+  face: '面部特写',
+  portrait: '头像',
+  half_body: '半身像',
+  full_body: '全身像'
+};
+
+const referenceStatusLabels: Record<ReferenceImageStatus, string> = {
+  draft: '草稿',
+  ready: '可用于视频',
+  used_for_video: '已用于视频',
   rejected: '弃用'
 };
 
@@ -168,6 +252,126 @@ const sourceFilterOptions: Array<{ key: SourceFilterKey; label: string }> = [
   { key: 'idle', label: '待机循环' },
   { key: 'gesture', label: '手势' },
   { key: 'uncategorized', label: '未分类' }
+];
+
+const referenceFilterOptions: Array<{ key: ReferenceFilterKey; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'face', label: '面部特写' },
+  { key: 'portrait', label: '头像' },
+  { key: 'half_body', label: '半身像' },
+  { key: 'full_body', label: '全身像' },
+  { key: 'ready', label: '可用于视频' },
+  { key: 'generated', label: '平台生成' },
+  { key: 'manual', label: '手动入库' }
+];
+
+const ageGroupOptions = ['10岁', '15岁', '20岁', '25岁', '30岁', '35岁', '40岁', '50岁', '60岁', '70岁'];
+const genderOptions = ['女性', '男性', '中性气质'];
+const ethnicityOptions = ['东亚', '东南亚', '南亚', '白人', '黑人', '拉丁裔', '中东', '混血'];
+const skinToneOptions = ['冷白皮', '自然浅肤', '自然中肤', '小麦肤', '深棕肤', '深黑肤', '雀斑自然肤'];
+const hairStyleOptions = ['短直发', '齐肩发', '中长直发', '长直发', '自然卷发', '波浪卷发', '马尾', '盘发', '寸头', '光头', '齐刘海'];
+const hairColorOptions = ['黑色', '深棕色', '浅棕色', '金色', '红棕色', '灰白色', '银白色'];
+const faceShapeOptions = ['圆脸', '鹅蛋脸', '方脸', '长脸', '心形脸', '高颧骨'];
+const bodyTypeOptions = ['纤细', '标准', '运动型', '丰满', '高挑', '矮小', '宽肩'];
+const referenceStyleOptions = ['写实棚拍', '证件照参考', '电影写实', '自然生活照', '虚幻数字人参考', '游戏角色参考', '时尚杂志棚拍'];
+const cameraOptions = ['正脸固定镜头', '三分之二侧脸', '正面胸像', '正面半身', '全身正面站姿', 'A 型自然站姿', 'T 型参考站姿'];
+const lightingOptions = ['柔和棚灯', '均匀证件照光', '自然窗光', '阴天柔光', '三点布光', '低对比柔光'];
+const clothingOptions = ['纯色上衣', '白衬衫', '黑色高领', '运动服', '商务外套', '简单连衣裙', '朴素儿童上衣'];
+const backgroundOptions = ['纯灰背景', '纯白背景', '浅蓝背景', '摄影棚背景', '简洁室内背景', '虚幻数字人参考背景'];
+const referenceTagSuggestions = ['视频驱动参考图', '面部清晰', '五官稳定', '全身完整', '手脚可见', '固定镜头', '干净背景', '状态融合'];
+
+const imageModelOptions: ImageModelOption[] = [
+  {
+    value: 'Lib Image',
+    label: 'Lib Image',
+    vendor: 'LibTV',
+    qualities: ['low', 'medium', 'high'],
+    resolutions: ['1K', '2K', '4K'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '9:16', '16:9'],
+    counts: [1, 2, 4],
+    defaultQuality: 'medium',
+    defaultResolution: '2K',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: '默认低消耗图片模型',
+    costHint: '低到中等消耗，适合批量试人物设定',
+    note: '支持质量、清晰度、比例和 1/2/4 张输出，适合作为首批样张模型。'
+  },
+  {
+    value: 'Seedream 5.0 Lite',
+    label: 'Seedream 5.0 Lite',
+    vendor: 'LibTV',
+    qualities: ['2K', '4K'],
+    resolutions: ['由质量决定'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '9:16', '16:9'],
+    counts: [1, 2, 4],
+    defaultQuality: '2K',
+    defaultResolution: '由质量决定',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: '出图速度快，适合中文人物设定',
+    costHint: '中等消耗，2K 比 4K 更省',
+    note: '该模型的清晰度由“质量”里的 2K / 4K 控制。'
+  },
+  {
+    value: 'Seedream 5.0 Pro',
+    label: 'Seedream 5.0 Pro',
+    vendor: 'LibTV',
+    qualities: ['2K', '4K'],
+    resolutions: ['由质量决定'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '9:16', '16:9'],
+    counts: [1, 2, 4],
+    defaultQuality: '2K',
+    defaultResolution: '由质量决定',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: '高质量图片模型',
+    costHint: '中高消耗，建议正式筛选时使用',
+    note: '适合更精细的人脸一致性测试，批量试错先用 2K。'
+  },
+  {
+    value: 'Seedream 4.6',
+    label: 'Seedream 4.6',
+    vendor: 'LibTV',
+    qualities: ['2K', '4K'],
+    resolutions: ['由质量决定'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '9:16', '16:9'],
+    counts: [1, 2, 4],
+    defaultQuality: '2K',
+    defaultResolution: '由质量决定',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: '人像一致性较稳',
+    costHint: '中等消耗',
+    note: '适合生成不同年龄、肤色、发型的人像参考。'
+  },
+  {
+    value: 'Qwen Image',
+    label: 'Qwen Image',
+    vendor: 'LibTV',
+    qualities: ['默认'],
+    resolutions: ['默认'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '9:16', '16:9'],
+    counts: [1],
+    defaultQuality: '默认',
+    defaultResolution: '默认',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: '文字理解强',
+    costHint: '按平台实际扣除',
+    note: '主要用于对中文提示词理解做对比，参数会按 LibTV schema 自动裁剪。'
+  }
+];
+
+const starterReferencePresets: Array<Pick<ReferenceGenerateState, 'name' | 'shotType' | 'ageGroup' | 'gender' | 'ethnicity' | 'skinTone' | 'hairStyle' | 'hairColor' | 'faceShape' | 'bodyType' | 'style' | 'camera' | 'lighting' | 'clothing' | 'background' | 'tags' | 'usageTags'>> = [
+  { name: '东亚女性 10岁 面部', shotType: 'face', ageGroup: '10岁', gender: '女性', ethnicity: '东亚', skinTone: '自然浅肤', hairStyle: '齐肩发', hairColor: '黑色', faceShape: '圆脸', bodyType: '标准', style: '证件照参考', camera: '正脸固定镜头', lighting: '均匀证件照光', clothing: '朴素儿童上衣', background: '纯灰背景', tags: '面部清晰, 儿童, 东亚', usageTags: '视频驱动参考图' },
+  { name: '东亚女性 15岁 面部', shotType: 'face', ageGroup: '15岁', gender: '女性', ethnicity: '东亚', skinTone: '自然浅肤', hairStyle: '中长直发', hairColor: '黑色', faceShape: '鹅蛋脸', bodyType: '标准', style: '证件照参考', camera: '正脸固定镜头', lighting: '均匀证件照光', clothing: '朴素儿童上衣', background: '纯灰背景', tags: '面部清晰, 青少年, 东亚', usageTags: '视频驱动参考图' },
+  { name: '东亚女性 20岁 半身', shotType: 'half_body', ageGroup: '20岁', gender: '女性', ethnicity: '东亚', skinTone: '自然浅肤', hairStyle: '长直发', hairColor: '黑色', faceShape: '鹅蛋脸', bodyType: '纤细', style: '写实棚拍', camera: '正面半身', lighting: '柔和棚灯', clothing: '纯色上衣', background: '纯灰背景', tags: '半身, 面部清晰, 东亚', usageTags: '视频驱动参考图, 状态融合' },
+  { name: '东亚女性 25岁 全身', shotType: 'full_body', ageGroup: '25岁', gender: '女性', ethnicity: '东亚', skinTone: '自然浅肤', hairStyle: '中长直发', hairColor: '黑色', faceShape: '鹅蛋脸', bodyType: '标准', style: '虚幻数字人参考', camera: '全身正面站姿', lighting: '柔和棚灯', clothing: '纯色上衣', background: '纯灰背景', tags: '全身完整, 手脚可见, 东亚', usageTags: '视频驱动参考图, 全身动作' },
+  { name: '白人男性 30岁 面部', shotType: 'face', ageGroup: '30岁', gender: '男性', ethnicity: '白人', skinTone: '自然浅肤', hairStyle: '短直发', hairColor: '深棕色', faceShape: '方脸', bodyType: '标准', style: '写实棚拍', camera: '正脸固定镜头', lighting: '柔和棚灯', clothing: '白衬衫', background: '纯灰背景', tags: '面部清晰, 白人, 男性', usageTags: '视频驱动参考图' },
+  { name: '黑人女性 30岁 半身', shotType: 'half_body', ageGroup: '30岁', gender: '女性', ethnicity: '黑人', skinTone: '深棕肤', hairStyle: '自然卷发', hairColor: '黑色', faceShape: '高颧骨', bodyType: '标准', style: '写实棚拍', camera: '正面半身', lighting: '三点布光', clothing: '纯色上衣', background: '浅蓝背景', tags: '半身, 面部清晰, 黑人', usageTags: '视频驱动参考图, 状态融合' },
+  { name: '拉丁裔男性 40岁 全身', shotType: 'full_body', ageGroup: '40岁', gender: '男性', ethnicity: '拉丁裔', skinTone: '小麦肤', hairStyle: '短直发', hairColor: '深棕色', faceShape: '长脸', bodyType: '运动型', style: '虚幻数字人参考', camera: '全身正面站姿', lighting: '柔和棚灯', clothing: '商务外套', background: '纯灰背景', tags: '全身完整, 拉丁裔, 男性', usageTags: '视频驱动参考图, 全身动作' },
+  { name: '混血女性 60岁 面部', shotType: 'face', ageGroup: '60岁', gender: '女性', ethnicity: '混血', skinTone: '自然中肤', hairStyle: '齐肩发', hairColor: '灰白色', faceShape: '鹅蛋脸', bodyType: '标准', style: '证件照参考', camera: '正脸固定镜头', lighting: '均匀证件照光', clothing: '黑色高领', background: '纯灰背景', tags: '面部清晰, 中老年, 混血', usageTags: '视频驱动参考图' }
 ];
 
 const jimengModelOptions: VideoModelOption[] = [
@@ -652,6 +856,51 @@ const initialMetadata: MetadataFormState = {
   notes: ''
 };
 
+const initialReferenceForm: ReferenceGenerateState = {
+  name: '东亚女性 25岁 面部特写',
+  shotType: 'face',
+  ageGroup: '25岁',
+  gender: '女性',
+  ethnicity: '东亚',
+  skinTone: '自然浅肤',
+  hairStyle: '中长直发',
+  hairColor: '黑色',
+  faceShape: '鹅蛋脸',
+  bodyType: '标准',
+  style: '写实棚拍',
+  camera: '正脸固定镜头',
+  lighting: '柔和棚灯',
+  clothing: '纯色上衣',
+  background: '纯灰背景',
+  tags: '面部清晰, 五官稳定, 干净背景',
+  usageTags: '视频驱动参考图, 状态融合',
+  status: 'ready',
+  notes: '',
+  prompt: '',
+  negativePrompt: '多人，文字水印，墨镜，帽子，遮挡脸部，夸张表情，复杂背景，畸形手指，低清晰度',
+  modelName: 'Lib Image',
+  ratio: '1:1',
+  quality: 'medium',
+  resolution: '2K',
+  count: 1
+};
+
+function createInitialReferenceForm(settings?: ProviderSettings | null): ReferenceGenerateState {
+  if (!settings) {
+    return initialReferenceForm;
+  }
+
+  const model = getSelectedImageModel(settings.libtv.imageModelName);
+  return {
+    ...initialReferenceForm,
+    modelName: settings.libtv.imageModelName || initialReferenceForm.modelName,
+    quality: normalizeImageSetting(settings.libtv.imageQuality, model.qualities, model.defaultQuality),
+    resolution: normalizeImageSetting(settings.libtv.imageResolution, model.resolutions, model.defaultResolution),
+    ratio: normalizeImageSetting(settings.libtv.imageRatio, model.ratios, model.defaultRatio),
+    count: normalizeImageCount(settings.libtv.imageCount, model.counts, model.defaultCount)
+  };
+}
+
 function absoluteMediaUrl(url?: string) {
   if (!url) {
     return '';
@@ -689,6 +938,67 @@ function assetToMetadata(asset: SourceVideoAsset): MetadataFormState {
   };
 }
 
+function referenceFormToMetadata(form: ReferenceImageFormState): ReferenceImageMetadataInput {
+  return {
+    name: form.name.trim() || undefined,
+    shotType: form.shotType,
+    ageGroup: form.ageGroup.trim() || undefined,
+    gender: form.gender.trim() || undefined,
+    ethnicity: form.ethnicity.trim() || undefined,
+    skinTone: form.skinTone.trim() || undefined,
+    hairStyle: form.hairStyle.trim() || undefined,
+    hairColor: form.hairColor.trim() || undefined,
+    faceShape: form.faceShape.trim() || undefined,
+    bodyType: form.bodyType.trim() || undefined,
+    style: form.style.trim() || undefined,
+    camera: form.camera.trim() || undefined,
+    lighting: form.lighting.trim() || undefined,
+    clothing: form.clothing.trim() || undefined,
+    background: form.background.trim() || undefined,
+    tags: splitList(form.tags),
+    usageTags: splitList(form.usageTags),
+    status: form.status,
+    notes: form.notes.trim() || undefined
+  };
+}
+
+function referenceAssetToForm(asset: ReferenceImageAsset): ReferenceImageFormState {
+  return {
+    name: asset.name,
+    shotType: asset.shotType,
+    ageGroup: asset.ageGroup,
+    gender: asset.gender,
+    ethnicity: asset.ethnicity,
+    skinTone: asset.skinTone,
+    hairStyle: asset.hairStyle,
+    hairColor: asset.hairColor,
+    faceShape: asset.faceShape,
+    bodyType: asset.bodyType,
+    style: asset.style,
+    camera: asset.camera,
+    lighting: asset.lighting,
+    clothing: asset.clothing,
+    background: asset.background,
+    tags: asset.tags.join(', '),
+    usageTags: asset.usageTags.join(', '),
+    status: asset.status,
+    notes: asset.notes ?? ''
+  };
+}
+
+function referenceFormToGenerateRequest(form: ReferenceGenerateState): GenerateReferenceImagesRequest {
+  return {
+    ...referenceFormToMetadata(form),
+    prompt: form.prompt.trim() || buildReferencePrompt(form),
+    negativePrompt: form.negativePrompt.trim() || undefined,
+    modelName: form.modelName,
+    ratio: form.ratio,
+    quality: form.quality === '默认' ? undefined : form.quality,
+    resolution: form.resolution === '默认' || form.resolution === '由质量决定' ? undefined : form.resolution,
+    count: form.count
+  };
+}
+
 function splitList(value: string) {
   return value
     .split(',')
@@ -702,6 +1012,57 @@ function appendListValue(current: string, value: string) {
     items.push(value);
   }
   return items.join(', ');
+}
+
+function getSelectedImageModel(modelName: string) {
+  return imageModelOptions.find((option) => option.value === modelName) ?? imageModelOptions[0];
+}
+
+function normalizeImageSetting(value: string, options: string[], fallback: string) {
+  return options.includes(value) ? value : fallback;
+}
+
+function normalizeImageCount(value: number, options: number[], fallback: number) {
+  return options.includes(value) ? value : fallback;
+}
+
+function buildReferencePrompt(form: ReferenceImageFormState) {
+  const isFullBody = form.shotType === 'full_body';
+  const isChild = form.ageGroup === '10岁' || form.ageGroup === '15岁';
+  return [
+    '生成一张用于后续数字人视频驱动的人物参考照片。',
+    `人物设定：${form.ageGroup}，${form.ethnicity}，${form.gender}，${form.skinTone}，${form.faceShape}，${form.hairStyle}，${form.hairColor}。`,
+    `镜头与构图：${referenceShotTypeLabels[form.shotType]}，${form.camera}，${isFullBody ? '全身完整入镜，手脚不要裁切，姿态稳定。' : '脸部清晰，五官对称，头部不要被遮挡。'}`,
+    `服装与背景：${form.clothing}，${form.background}，${form.lighting}。`,
+    `风格：${form.style}，真实人像质感，身份稳定，适合继续生成 4 秒左右的 AI 视频并提取数字人骨骼动作。`,
+    isChild ? '年龄表现要自然端正，普通日常服装，不能性感化。' : '',
+    '不要多人，不要文字水印，不要墨镜，不要帽子，不要遮挡脸部，不要夸张表情，不要复杂背景，不要畸形手指。'
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildVideoPromptFromReference(asset: ReferenceImageAsset) {
+  const isBody = asset.shotType === 'full_body' || asset.shotType === 'half_body';
+  return [
+    `基于这张人物参考图生成一段 4 秒左右的数字人${isBody ? '身体动作' : '面部驱动'}视频。`,
+    '保持同一个人物身份，固定镜头，稳定光照，背景不要变化。',
+    isBody
+      ? '人物保持正面稳定站姿，手脚尽量完整可见，只做自然呼吸和极小重心变化。'
+      : '人物保持正脸近景，只做自然呼吸、轻微眨眼和很小的头部微动。',
+    '结尾尽量回到接近开头的姿态，方便后续做状态融合。',
+    '不要镜头切换，不要镜头缩放，不要多人出现，不要夸张表情，不要明显变脸。'
+  ].join('\n');
+}
+
+function outputModeFromReference(asset: ReferenceImageAsset): OutputMode {
+  if (asset.shotType === 'full_body') {
+    return 'body';
+  }
+  if (asset.shotType === 'half_body') {
+    return 'face_and_body';
+  }
+  return 'face';
 }
 
 function getEmotionColor(emotion?: string) {
@@ -878,6 +1239,54 @@ function matchesSourceFilter(asset: SourceVideoAsset, filter: SourceFilterKey) {
   return category === filter;
 }
 
+function matchesReferenceFilter(asset: ReferenceImageAsset, filter: ReferenceFilterKey) {
+  if (filter === 'all') {
+    return true;
+  }
+  if (filter === 'ready') {
+    return asset.status === 'ready';
+  }
+  if (filter === 'generated') {
+    return asset.sourceType === 'libtv_generated';
+  }
+  if (filter === 'manual') {
+    return asset.sourceType === 'upload' || asset.sourceType === 'linked_file';
+  }
+  return asset.shotType === filter;
+}
+
+function matchesReferenceSearch(asset: ReferenceImageAsset, keyword: string) {
+  const term = keyword.trim().toLowerCase();
+  if (!term) {
+    return true;
+  }
+
+  const text = [
+    asset.name,
+    asset.ageGroup,
+    asset.gender,
+    asset.ethnicity,
+    asset.skinTone,
+    asset.hairStyle,
+    asset.hairColor,
+    asset.faceShape,
+    asset.bodyType,
+    asset.style,
+    asset.camera,
+    asset.lighting,
+    asset.clothing,
+    asset.background,
+    asset.provider,
+    asset.status,
+    ...asset.tags,
+    ...asset.usageTags
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return text.includes(term);
+}
+
 function matchesSearch(asset: SourceVideoAsset, keyword: string) {
   const term = keyword.trim().toLowerCase();
   if (!term) {
@@ -917,8 +1326,10 @@ export default function App() {
   const [image, setImage] = useState<File | null>(null);
   const [preview, setPreview] = useState<string>('');
   const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const [referenceImages, setReferenceImages] = useState<ReferenceImageAsset[]>([]);
   const [sourceVideos, setSourceVideos] = useState<SourceVideoAsset[]>([]);
   const [activeJobId, setActiveJobId] = useState<string>('');
+  const [selectedReferenceImageId, setSelectedReferenceImageId] = useState<string>('');
   const [selectedAssetId, setSelectedAssetId] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string>('');
@@ -933,6 +1344,10 @@ export default function App() {
   const selectedAsset = useMemo(
     () => sourceVideos.find((asset) => asset.id === selectedAssetId) ?? sourceVideos[0],
     [selectedAssetId, sourceVideos]
+  );
+  const selectedReferenceImage = useMemo(
+    () => referenceImages.find((asset) => asset.id === selectedReferenceImageId) ?? referenceImages[0],
+    [referenceImages, selectedReferenceImageId]
   );
 
   const runningJobs = jobs.filter((job) => ['pending', 'generating_video', 'converting_ue'].includes(job.status));
@@ -962,6 +1377,7 @@ export default function App() {
     await Promise.all([
       getHealth().then((health) => setProvider(health.provider)).catch(() => setProvider('offline')),
       refreshJobs(),
+      refreshReferenceImages(),
       refreshSourceVideos(),
       getProviderSettings().then((settings) => {
         setProviderSettings(settings);
@@ -986,16 +1402,54 @@ export default function App() {
     }
   }
 
+  async function refreshReferenceImages() {
+    const loaded = await listReferenceImages();
+    setReferenceImages(loaded);
+    if (loaded[0] && !selectedReferenceImageId) {
+      setSelectedReferenceImageId(loaded[0].id);
+    }
+  }
+
   function updateForm<K extends keyof CreateJobRequest>(key: K, value: CreateJobRequest[K]) {
     setForm((current) => ({ ...current, [key]: value }));
   }
 
   function handleImageChange(file: File | null) {
     setImage(file);
-    if (preview) {
+    if (preview.startsWith('blob:')) {
       URL.revokeObjectURL(preview);
     }
     setPreview(file ? URL.createObjectURL(file) : '');
+  }
+
+  async function handleUseReferenceImage(asset: ReferenceImageAsset) {
+    setError('');
+    const response = await fetch(absoluteMediaUrl(asset.imageUrl));
+    if (!response.ok) {
+      setError('读取人物镜头图失败，请先确认图片文件还在本地。');
+      return;
+    }
+
+    const blob = await response.blob();
+    const extension = asset.imagePath.match(/\.(png|jpe?g|webp|gif|bmp)$/i)?.[0] ?? '.png';
+    const file = new File([blob], `${asset.id}${extension}`, { type: blob.type || 'image/png' });
+    setImage(file);
+    if (preview.startsWith('blob:')) {
+      URL.revokeObjectURL(preview);
+    }
+    setPreview(asset.imageUrl);
+    setForm((current) => ({
+      ...current,
+      prompt: buildVideoPromptFromReference(asset),
+      negativePrompt: '镜头切换，镜头缩放，大幅转头，张嘴说话，夸张表情，运动模糊，身份漂移，背景变化，多人出现，手指变形',
+      character: `${asset.ageGroup} ${asset.ethnicity} ${asset.gender}，${asset.skinTone}，${asset.hairStyle}`,
+      action: asset.shotType === 'full_body' ? '全身站姿待机循环' : '中性待机眨眼循环',
+      expression: '中性平静',
+      camera: asset.camera,
+      style: `${asset.style}，${asset.lighting}，${asset.background}`,
+      outputMode: outputModeFromReference(asset)
+    }));
+    setActivePage('stage1');
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -1082,13 +1536,35 @@ export default function App() {
 
         {activePage === 'dashboard' && (
           <Dashboard
+            referenceImages={referenceImages.length}
             totalJobs={jobs.length}
             runningJobs={runningJobs.length}
             sourceVideos={sourceVideos.length}
             failedJobs={failedJobs.length}
             recentJobs={jobs.slice(0, 5)}
+            onOpenReferenceImages={() => setActivePage('referenceImages')}
             onOpenStage1={() => setActivePage('stage1')}
             onOpenSourceVideos={() => setActivePage('sourceVideos')}
+          />
+        )}
+
+        {activePage === 'referenceImages' && (
+          <ReferenceImagesPage
+            assets={referenceImages}
+            providerSettings={providerSettings}
+            selectedAsset={selectedReferenceImage}
+            onAssetSelect={setSelectedReferenceImageId}
+            onAssetUpdated={(asset) => {
+              setReferenceImages((current) => current.map((item) => (item.id === asset.id ? asset : item)));
+              setSelectedReferenceImageId(asset.id);
+            }}
+            onAssetsCreated={(assets) => {
+              setReferenceImages((current) => [...assets, ...current]);
+              if (assets[0]) {
+                setSelectedReferenceImageId(assets[0].id);
+              }
+            }}
+            onUseForVideo={(asset) => void handleUseReferenceImage(asset)}
           />
         )}
 
@@ -1141,11 +1617,13 @@ export default function App() {
 }
 
 function Dashboard(props: {
+  referenceImages: number;
   totalJobs: number;
   runningJobs: number;
   sourceVideos: number;
   failedJobs: number;
   recentJobs: JobRecord[];
+  onOpenReferenceImages: () => void;
   onOpenStage1: () => void;
   onOpenSourceVideos: () => void;
 }) {
@@ -1154,6 +1632,7 @@ function Dashboard(props: {
       <section className="metric-grid">
         <MetricCard label="视频生成任务" value={props.totalJobs} hint="图片到视频的生成任务" />
         <MetricCard label="正在处理" value={props.runningJobs} hint="排队、生成或转换中" />
+        <MetricCard label="人物镜头图" value={props.referenceImages} hint="可进入视频生成的参考图" />
         <MetricCard label="源视频素材" value={props.sourceVideos} hint="可打标、可筛选的视频原料" />
         <MetricCard label="失败任务" value={props.failedJobs} hint="需要查看日志后重试" />
       </section>
@@ -1166,9 +1645,9 @@ function Dashboard(props: {
           </div>
         </div>
         <div className="pipeline">
-          <PipelineStep title="1. 准备素材" description="上传参考图，或拖拽/导入已有视频。" status="当前重点" />
-          <PipelineStep title="2. 选择生成平台" description="可选即梦、LibTV 或本地测试模式。" status="已接配置" />
-          <PipelineStep title="3. 生成 / 入库" description="生成成功后登记成源视频素材。" status="已接入" />
+          <PipelineStep title="1. 生成镜头图" description="按年龄、族裔、发型、镜头类型组合人物参考图。" status="新增前置" />
+          <PipelineStep title="2. 图片生成视频" description="从图库选一张图，进入 4 秒左右的视频生成。" status="当前重点" />
+          <PipelineStep title="3. 视频入库" description="生成、上传或导入的视频都会登记成源视频素材。" status="已接入" />
           <PipelineStep title="4. 打标筛选" description="填写动作名、情绪、强度、用途、循环状态。" status="已接入" />
           <PipelineStep title="5. 批量转换" description="后续从素材库多选进入虚幻引擎转换队列。" status="下一阶段" />
         </div>
@@ -1182,6 +1661,7 @@ function Dashboard(props: {
           </div>
         </div>
         <div className="action-list">
+          <button type="button" onClick={props.onOpenReferenceImages}>生成人物镜头图</button>
           <button type="button" onClick={props.onOpenStage1}>创建或上传素材</button>
           <button type="button" onClick={props.onOpenSourceVideos}>查看源视频素材库</button>
         </div>
@@ -1819,8 +2299,12 @@ function ProviderSettingsForm({ settings, onChange }: { settings: ProviderSettin
   const libTvModels = libtvModelOptions.some((option) => option.value === settings.libtv.modelName)
     ? libtvModelOptions
     : [getCustomModelOption(settings.libtv.modelName), ...libtvModelOptions];
+  const libTvImageModels = imageModelOptions.some((option) => option.value === settings.libtv.imageModelName)
+    ? imageModelOptions
+    : [{ ...imageModelOptions[0], value: settings.libtv.imageModelName, label: settings.libtv.imageModelName, state: '当前配置中的自定义图片模型', note: '参数会按 LibTV schema 自动裁剪。' }, ...imageModelOptions];
   const activeJimengModel = getSelectedModel('jimeng', settings.jimeng.modelVersion);
   const activeLibTvModel = getSelectedModel('libtv', settings.libtv.modelName);
+  const activeImageModel = libTvImageModels.find((option) => option.value === settings.libtv.imageModelName) ?? imageModelOptions[0];
 
   function updateJimeng<K extends keyof ProviderSettings['jimeng']>(key: K, value: ProviderSettings['jimeng'][K]) {
     onChange({ ...settings, jimeng: { ...settings.jimeng, [key]: value } });
@@ -1840,6 +2324,21 @@ function ProviderSettingsForm({ settings, onChange }: { settings: ProviderSettin
         modeType: option.modeType,
         resolution: normalizeResolutionForModel(settings.libtv.resolution, option),
         duration: clampDuration(settings.libtv.duration, option)
+      }
+    });
+  }
+
+  function updateLibTvImageModel(imageModelName: string) {
+    const option = libTvImageModels.find((item) => item.value === imageModelName) ?? imageModelOptions[0];
+    onChange({
+      ...settings,
+      libtv: {
+        ...settings.libtv,
+        imageModelName,
+        imageQuality: option.defaultQuality,
+        imageResolution: option.defaultResolution,
+        imageRatio: option.defaultRatio,
+        imageCount: option.defaultCount
       }
     });
   }
@@ -1968,9 +2467,617 @@ function ProviderSettingsForm({ settings, onChange }: { settings: ProviderSettin
             <input type="checkbox" checked={settings.libtv.enableSound} onChange={(event) => updateLibTv('enableSound', event.target.checked)} />
             生成声音
           </label>
+          <label>
+            人物图片默认模型
+            <select value={settings.libtv.imageModelName} onChange={(event) => updateLibTvImageModel(event.target.value)}>
+              {libTvImageModels.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            图片质量
+            <select value={normalizeImageSetting(settings.libtv.imageQuality, activeImageModel.qualities, activeImageModel.defaultQuality)} onChange={(event) => updateLibTv('imageQuality', event.target.value)}>
+              {activeImageModel.qualities.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            图片清晰度
+            <select value={normalizeImageSetting(settings.libtv.imageResolution, activeImageModel.resolutions, activeImageModel.defaultResolution)} onChange={(event) => updateLibTv('imageResolution', event.target.value)}>
+              {activeImageModel.resolutions.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            图片比例
+            <select value={normalizeImageSetting(settings.libtv.imageRatio, activeImageModel.ratios, activeImageModel.defaultRatio)} onChange={(event) => updateLibTv('imageRatio', event.target.value)}>
+              {activeImageModel.ratios.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            图片张数
+            <select value={normalizeImageCount(settings.libtv.imageCount, activeImageModel.counts, activeImageModel.defaultCount)} onChange={(event) => updateLibTv('imageCount', Number(event.target.value))}>
+              {activeImageModel.counts.map((option) => (
+                <option key={option} value={option}>{option} 张</option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
     </div>
+  );
+}
+
+function ReferenceImagesPage({
+  assets,
+  providerSettings,
+  selectedAsset,
+  onAssetSelect,
+  onAssetUpdated,
+  onAssetsCreated,
+  onUseForVideo
+}: {
+  assets: ReferenceImageAsset[];
+  providerSettings: ProviderSettings | null;
+  selectedAsset?: ReferenceImageAsset;
+  onAssetSelect: (assetId: string) => void;
+  onAssetUpdated: (asset: ReferenceImageAsset) => void;
+  onAssetsCreated: (assets: ReferenceImageAsset[]) => void;
+  onUseForVideo: (asset: ReferenceImageAsset) => void;
+}) {
+  const [activeFilter, setActiveFilter] = useState<ReferenceFilterKey>('all');
+  const [search, setSearch] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<ReferenceImageSourceType | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<ReferenceImageStatus | 'all'>('all');
+
+  const filteredAssets = useMemo(
+    () =>
+      assets.filter((asset) => {
+        const sourceMatches = sourceFilter === 'all' || asset.sourceType === sourceFilter;
+        const statusMatches = statusFilter === 'all' || asset.status === statusFilter;
+        return sourceMatches && statusMatches && matchesReferenceFilter(asset, activeFilter) && matchesReferenceSearch(asset, search);
+      }),
+    [activeFilter, assets, search, sourceFilter, statusFilter]
+  );
+
+  return (
+    <section className="source-layout reference-layout">
+      <div className="panel source-main">
+        <div className="panel-title">
+          <div>
+            <h2>人物镜头图库</h2>
+            <p>先按标签生成人物参考图，再选择一张进入第一阶段视频驱动。</p>
+          </div>
+        </div>
+
+        <ReferenceGeneratorPanel providerSettings={providerSettings} onAssetsCreated={onAssetsCreated} />
+
+        <div className="source-tabs">
+          {referenceFilterOptions.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              className={activeFilter === option.key ? 'active' : ''}
+              onClick={() => setActiveFilter(option.key)}
+            >
+              <span>{option.label}</span>
+              <small>{assets.filter((asset) => matchesReferenceFilter(asset, option.key)).length}</small>
+            </button>
+          ))}
+        </div>
+
+        <div className="toolbar-row">
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索年龄、族裔、发型、标签" />
+          <select value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value as ReferenceImageSourceType | 'all')}>
+            <option value="all">全部来源</option>
+            <option value="libtv_generated">LibTV 生成</option>
+            <option value="upload">手动上传</option>
+            <option value="linked_file">本地导入</option>
+          </select>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as ReferenceImageStatus | 'all')}>
+            <option value="all">全部状态</option>
+            {(Object.entries(referenceStatusLabels) as Array<[ReferenceImageStatus, string]>).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+        </div>
+
+        {filteredAssets.length ? (
+          <div className="asset-grid reference-grid">
+            {filteredAssets.map((asset) => (
+              <button
+                className={selectedAsset?.id === asset.id ? 'asset-card reference-card active' : 'asset-card reference-card'}
+                key={asset.id}
+                onClick={() => onAssetSelect(asset.id)}
+                type="button"
+              >
+                <span className="asset-thumb reference-thumb">
+                  <img src={absoluteMediaUrl(asset.imageUrl)} alt={asset.name} />
+                  <span className="asset-duration">{referenceShotTypeLabels[asset.shotType]}</span>
+                </span>
+                <span className="asset-card-body">
+                  <strong>{asset.name}</strong>
+                  <small className="asset-meta-line">
+                    <span>{asset.ageGroup}</span>
+                    <span>{asset.ethnicity}</span>
+                    <span>{asset.gender}</span>
+                  </small>
+                  <span className="tag-list">
+                    {[asset.skinTone, asset.hairStyle, ...asset.tags].filter(Boolean).slice(0, 4).map((tag) => (
+                      <em key={tag}>{tag}</em>
+                    ))}
+                  </span>
+                  <span className="asset-card-footer">
+                    <span>{referenceSourceTypeLabels[asset.sourceType]}</span>
+                    <span>{referenceStatusLabels[asset.status]}</span>
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-table">还没有符合条件的人物镜头图。可以展开上方生成器创建一张。</div>
+        )}
+      </div>
+
+      <ReferenceImageInspector asset={selectedAsset} onAssetUpdated={onAssetUpdated} onUseForVideo={onUseForVideo} />
+    </section>
+  );
+}
+
+function ReferenceGeneratorPanel({
+  providerSettings,
+  onAssetsCreated
+}: {
+  providerSettings: ProviderSettings | null;
+  onAssetsCreated: (assets: ReferenceImageAsset[]) => void;
+}) {
+  const [form, setForm] = useState<ReferenceGenerateState>(() => createInitialReferenceForm(providerSettings));
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [importPath, setImportPath] = useState('');
+  const [copyToLibrary, setCopyToLibrary] = useState(true);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const selectedModel = getSelectedImageModel(form.modelName);
+
+  useEffect(() => {
+    setForm((current) => {
+      if (!providerSettings || current.modelName !== initialReferenceForm.modelName) {
+        return current;
+      }
+      return createInitialReferenceForm(providerSettings);
+    });
+  }, [providerSettings]);
+
+  function updateForm<K extends keyof ReferenceGenerateState>(key: K, value: ReferenceGenerateState[K]) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateModel(modelName: string) {
+    const model = getSelectedImageModel(modelName);
+    setForm((current) => ({
+      ...current,
+      modelName,
+      quality: model.defaultQuality,
+      resolution: model.defaultResolution,
+      ratio: model.defaultRatio,
+      count: model.defaultCount
+    }));
+  }
+
+  function applyPreset(preset: (typeof starterReferencePresets)[number]) {
+    setForm((current) => ({
+      ...current,
+      ...preset,
+      prompt: ''
+    }));
+  }
+
+  async function handleGenerate() {
+    setIsGenerating(true);
+    setError('');
+    setMessage('正在调用 LibTV 生成图片...');
+    try {
+      const payload = await generateReferenceImages(referenceFormToGenerateRequest({
+        ...form,
+        quality: normalizeImageSetting(form.quality, selectedModel.qualities, selectedModel.defaultQuality),
+        resolution: normalizeImageSetting(form.resolution, selectedModel.resolutions, selectedModel.defaultResolution),
+        ratio: normalizeImageSetting(form.ratio, selectedModel.ratios, selectedModel.defaultRatio),
+        count: normalizeImageCount(form.count, selectedModel.counts, selectedModel.defaultCount)
+      }));
+      onAssetsCreated(payload.assets);
+      setMessage(`已生成 ${payload.assets.length} 张人物镜头图。${payload.logs.at(-1) ?? ''}`);
+    } catch (generateError) {
+      setError(generateError instanceof Error ? generateError.message : String(generateError));
+      setMessage('');
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  async function handleGenerateStarterBatch() {
+    if (!window.confirm(`将按 ${starterReferencePresets.length} 个首批预设连续生成图片，会消耗 LibTV 积分。确认继续吗？`)) {
+      return;
+    }
+
+    setIsGenerating(true);
+    setError('');
+    setMessage('正在连续生成首批样张...');
+    const created: ReferenceImageAsset[] = [];
+    try {
+      for (const preset of starterReferencePresets) {
+        const request = referenceFormToGenerateRequest({
+          ...form,
+          ...preset,
+          prompt: '',
+          quality: normalizeImageSetting(form.quality, selectedModel.qualities, selectedModel.defaultQuality),
+          resolution: normalizeImageSetting(form.resolution, selectedModel.resolutions, selectedModel.defaultResolution),
+          ratio: normalizeImageSetting(form.ratio, selectedModel.ratios, selectedModel.defaultRatio),
+          count: 1
+        });
+        const payload = await generateReferenceImages(request);
+        created.push(...payload.assets);
+        onAssetsCreated(payload.assets);
+      }
+      setMessage(`首批样张已生成 ${created.length} 张。`);
+    } catch (batchError) {
+      setError(batchError instanceof Error ? batchError.message : String(batchError));
+      setMessage(created.length ? `已生成 ${created.length} 张，后续预设中断。` : '');
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  async function handleUpload() {
+    if (!uploadFile) {
+      setError('请先选择一张本地图片。');
+      return;
+    }
+    setIsGenerating(true);
+    setError('');
+    try {
+      const asset = await uploadReferenceImage(uploadFile, referenceFormToMetadata(form));
+      onAssetsCreated([asset]);
+      setUploadFile(null);
+      setMessage('图片已上传到人物镜头图库。');
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : String(uploadError));
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  async function handleImport() {
+    if (!importPath.trim()) {
+      setError('请填写本地图片路径。');
+      return;
+    }
+    setIsGenerating(true);
+    setError('');
+    try {
+      const asset = await importReferenceImage(importPath, referenceFormToMetadata(form), copyToLibrary);
+      onAssetsCreated([asset]);
+      setImportPath('');
+      setMessage('本地图片已加入人物镜头图库。');
+    } catch (importError) {
+      setError(importError instanceof Error ? importError.message : String(importError));
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  return (
+    <details className="fold-panel reference-generator" open>
+      <summary>
+        <span>生成人物镜头图</span>
+        <small>用中文标签组合人物参考照片</small>
+      </summary>
+
+      <div className="reference-builder">
+        <div className="two-col">
+          <label>
+            图片模型
+            <select value={form.modelName} onChange={(event) => updateModel(event.target.value)}>
+              {imageModelOptions.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            预计消耗
+            <input value={selectedModel.costHint} readOnly />
+          </label>
+          <label>
+            质量
+            <select value={normalizeImageSetting(form.quality, selectedModel.qualities, selectedModel.defaultQuality)} onChange={(event) => updateForm('quality', event.target.value)}>
+              {selectedModel.qualities.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            清晰度
+            <select value={normalizeImageSetting(form.resolution, selectedModel.resolutions, selectedModel.defaultResolution)} onChange={(event) => updateForm('resolution', event.target.value)}>
+              {selectedModel.resolutions.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            画面比例
+            <select value={normalizeImageSetting(form.ratio, selectedModel.ratios, selectedModel.defaultRatio)} onChange={(event) => updateForm('ratio', event.target.value)}>
+              {selectedModel.ratios.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            生成张数
+            <select value={normalizeImageCount(form.count, selectedModel.counts, selectedModel.defaultCount)} onChange={(event) => updateForm('count', Number(event.target.value))}>
+              {selectedModel.counts.map((option) => (
+                <option key={option} value={option}>{option} 张</option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <p className="hint-text">{selectedModel.state}。{selectedModel.note}</p>
+
+        <ReferenceMetadataFields
+          metadata={form}
+          onChange={(metadata) => setForm((current) => ({ ...current, ...metadata }))}
+        />
+
+        <div className="prompt-toolbox">
+          <div>
+            <span className="field-title">首批样张预设</span>
+            <p>先套用一个组合看提示词，也可以确认后连续生成一批基础人物参考图。</p>
+          </div>
+          <div className="chip-row">
+            {starterReferencePresets.map((preset) => (
+              <button key={preset.name} type="button" onClick={() => applyPreset(preset)}>{preset.name}</button>
+            ))}
+          </div>
+          <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleGenerateStarterBatch()}>
+            生成首批样张
+          </button>
+        </div>
+
+        <label>
+          生成提示词
+          <textarea value={form.prompt || buildReferencePrompt(form)} onChange={(event) => updateForm('prompt', event.target.value)} rows={5} />
+        </label>
+        <label>
+          排除内容
+          <textarea value={form.negativePrompt} onChange={(event) => updateForm('negativePrompt', event.target.value)} rows={2} />
+        </label>
+
+        <div className="button-row">
+          <button className="primary-button compact" disabled={isGenerating} type="button" onClick={() => void handleGenerate()}>
+            {isGenerating ? '处理中...' : '生成并保存图片'}
+          </button>
+        </div>
+
+        <details className="fold-panel nested-fold">
+          <summary>
+            <span>手动添加图片</span>
+            <small>上传或导入已有模特图</small>
+          </summary>
+          <div className="two-col">
+            <label>
+              上传图片
+              <input type="file" accept="image/*" onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)} />
+            </label>
+            <label>
+              本地图片路径
+              <input value={importPath} onChange={(event) => setImportPath(event.target.value)} placeholder="例如 D:\\素材\\人物.png" />
+            </label>
+            <label className="check-row">
+              <input type="checkbox" checked={copyToLibrary} onChange={(event) => setCopyToLibrary(event.target.checked)} />
+              复制到图库目录
+            </label>
+          </div>
+          <div className="button-row nested-buttons">
+            <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleUpload()}>上传到图库</button>
+            <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleImport()}>导入路径</button>
+          </div>
+        </details>
+
+        {message && <p className="notice-text">{message}</p>}
+        {error && <p className="error-text">{error}</p>}
+      </div>
+    </details>
+  );
+}
+
+function ReferenceMetadataFields({
+  metadata,
+  onChange
+}: {
+  metadata: ReferenceImageFormState;
+  onChange: (metadata: ReferenceImageFormState) => void;
+}) {
+  function update<K extends keyof ReferenceImageFormState>(key: K, value: ReferenceImageFormState[K]) {
+    onChange({ ...metadata, [key]: value });
+  }
+
+  return (
+    <div className="metadata-grid reference-metadata-grid">
+      <label>
+        图片名称
+        <input value={metadata.name} onChange={(event) => update('name', event.target.value)} />
+      </label>
+      <label>
+        镜头类型
+        <select value={metadata.shotType} onChange={(event) => update('shotType', event.target.value as ReferenceImageShotType)}>
+          {(Object.entries(referenceShotTypeLabels) as Array<[ReferenceImageShotType, string]>).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
+      </label>
+      <OptionSelect label="年龄" value={metadata.ageGroup} options={ageGroupOptions} onChange={(value) => update('ageGroup', value)} />
+      <OptionSelect label="性别呈现" value={metadata.gender} options={genderOptions} onChange={(value) => update('gender', value)} />
+      <OptionSelect label="族裔 / 外貌特征" value={metadata.ethnicity} options={ethnicityOptions} onChange={(value) => update('ethnicity', value)} />
+      <OptionSelect label="肤色" value={metadata.skinTone} options={skinToneOptions} onChange={(value) => update('skinTone', value)} />
+      <OptionSelect label="发型" value={metadata.hairStyle} options={hairStyleOptions} onChange={(value) => update('hairStyle', value)} />
+      <OptionSelect label="发色" value={metadata.hairColor} options={hairColorOptions} onChange={(value) => update('hairColor', value)} />
+      <OptionSelect label="脸型" value={metadata.faceShape} options={faceShapeOptions} onChange={(value) => update('faceShape', value)} />
+      <OptionSelect label="体型" value={metadata.bodyType} options={bodyTypeOptions} onChange={(value) => update('bodyType', value)} />
+      <OptionSelect label="画面风格" value={metadata.style} options={referenceStyleOptions} onChange={(value) => update('style', value)} />
+      <OptionSelect label="镜头" value={metadata.camera} options={cameraOptions} onChange={(value) => update('camera', value)} />
+      <OptionSelect label="光照" value={metadata.lighting} options={lightingOptions} onChange={(value) => update('lighting', value)} />
+      <OptionSelect label="服装" value={metadata.clothing} options={clothingOptions} onChange={(value) => update('clothing', value)} />
+      <OptionSelect label="背景" value={metadata.background} options={backgroundOptions} onChange={(value) => update('background', value)} />
+      <label>
+        状态
+        <select value={metadata.status} onChange={(event) => update('status', event.target.value as ReferenceImageStatus)}>
+          {(Object.entries(referenceStatusLabels) as Array<[ReferenceImageStatus, string]>).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
+      </label>
+      <div className="chip-field full-span">
+        <span>标签</span>
+        <input value={metadata.tags} onChange={(event) => update('tags', event.target.value)} />
+        <div className="chip-row">
+          {referenceTagSuggestions.map((tag) => (
+            <button key={tag} type="button" onClick={() => update('tags', appendListValue(metadata.tags, tag))}>{tag}</button>
+          ))}
+        </div>
+      </div>
+      <label className="full-span">
+        用途标签
+        <input value={metadata.usageTags} onChange={(event) => update('usageTags', event.target.value)} />
+      </label>
+      <label className="full-span">
+        备注
+        <textarea value={metadata.notes} onChange={(event) => update('notes', event.target.value)} rows={2} />
+      </label>
+    </div>
+  );
+}
+
+function OptionSelect({ label, value, options, onChange }: { label: string; value: string; options: string[]; onChange: (value: string) => void }) {
+  return (
+    <label>
+      {label}
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
+        {value && !options.includes(value) && <option value={value}>{value}</option>}
+        {options.map((option) => (
+          <option key={option} value={option}>{option}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function ReferenceImageInspector({
+  asset,
+  onAssetUpdated,
+  onUseForVideo
+}: {
+  asset?: ReferenceImageAsset;
+  onAssetUpdated: (asset: ReferenceImageAsset) => void;
+  onUseForVideo: (asset: ReferenceImageAsset) => void;
+}) {
+  const [metadata, setMetadata] = useState<ReferenceImageFormState>(initialReferenceForm);
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    if (asset) {
+      setMetadata(referenceAssetToForm(asset));
+      setMessage('');
+    }
+  }, [asset]);
+
+  if (!asset) {
+    return (
+      <section className="panel inspector">
+        <p className="empty-state">选择一张人物镜头图查看详情。</p>
+      </section>
+    );
+  }
+
+  const currentAsset = asset;
+
+  async function handleSave() {
+    const updated = await updateReferenceImage(currentAsset.id, referenceFormToMetadata(metadata));
+    onAssetUpdated(updated);
+    setMessage('图片标签已保存。');
+  }
+
+  async function handleOpenFolder() {
+    await openReferenceImageFolder(currentAsset.id);
+  }
+
+  return (
+    <section className="panel inspector">
+      <div className="panel-title">
+        <div>
+          <h2>图片详情</h2>
+          <p>选择合适的人物图后，可以直接进入第一阶段生成视频。</p>
+        </div>
+      </div>
+      <img className="asset-video reference-preview" src={absoluteMediaUrl(currentAsset.imageUrl)} alt={currentAsset.name} />
+
+      <div className="asset-summary-grid">
+        <div>
+          <span>来源</span>
+          <strong>{referenceSourceTypeLabels[currentAsset.sourceType]}</strong>
+        </div>
+        <div>
+          <span>镜头</span>
+          <strong>{referenceShotTypeLabels[currentAsset.shotType]}</strong>
+        </div>
+        <div>
+          <span>人物</span>
+          <strong>{currentAsset.ageGroup} · {currentAsset.ethnicity} · {currentAsset.gender}</strong>
+        </div>
+        <div>
+          <span>状态</span>
+          <strong>{referenceStatusLabels[currentAsset.status]}</strong>
+        </div>
+      </div>
+
+      <div className="button-row">
+        <button className="primary-button compact" type="button" onClick={() => onUseForVideo(currentAsset)}>
+          用于视频生成
+        </button>
+        <button className="ghost-button" type="button" onClick={() => void handleOpenFolder()}>
+          在资源管理器中显示
+        </button>
+      </div>
+
+      <details className="fold-panel metadata-fold" open>
+        <summary>
+          <span>人物标签</span>
+          <small>会跟随图片保存</small>
+        </summary>
+        <ReferenceMetadataFields metadata={metadata} onChange={setMetadata} />
+      </details>
+
+      <button className="primary-button compact" type="button" onClick={() => void handleSave()}>
+        保存标签
+      </button>
+
+      <details className="fold-panel path-fold">
+        <summary>
+          <span>文件与提示词</span>
+          <small>本地路径和生成记录</small>
+        </summary>
+        <div className="path-box">{currentAsset.imagePath}</div>
+        {currentAsset.originalPath && <div className="path-box">原始来源：{currentAsset.originalPath}</div>}
+        {currentAsset.prompt && <div className="prompt-box">提示词：{currentAsset.prompt}</div>}
+        {currentAsset.negativePrompt && <div className="prompt-box">排除内容：{currentAsset.negativePrompt}</div>}
+      </details>
+      {message && <p className="notice-text">{message}</p>}
+    </section>
   );
 }
 

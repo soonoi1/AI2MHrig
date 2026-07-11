@@ -49,6 +49,7 @@ export const config = {
     uploads: path.resolve(repoRoot, 'storage/uploads'),
     videos: path.resolve(repoRoot, 'storage/videos'),
     sourceVideos: path.resolve(repoRoot, 'storage/source-videos'),
+    referenceImages: path.resolve(repoRoot, 'storage/reference-images'),
     jobs: path.resolve(repoRoot, 'storage/jobs'),
     exports: path.resolve(repoRoot, 'storage/exports'),
     appConfig: path.resolve(repoRoot, 'storage/app-config')

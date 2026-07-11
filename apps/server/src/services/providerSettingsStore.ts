@@ -25,6 +25,11 @@ export function defaultProviderSettings(): ProviderSettings {
     libtv: {
       cliPath: 'libtv',
       modelName: 'Seedance 2.0 Mini',
+      imageModelName: 'Lib Image',
+      imageRatio: '1:1',
+      imageQuality: 'medium',
+      imageResolution: '2K',
+      imageCount: 1,
       modeType: 'singleImage2video',
       ratio: '16:9',
       resolution: '480p',
