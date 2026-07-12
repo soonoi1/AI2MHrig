@@ -10,6 +10,7 @@ import {
   createGeneratedReferenceImage,
   createLinkedReferenceImage,
   createUploadedReferenceImage,
+  deleteReferenceImage,
   getReferenceImage,
   listReferenceImages,
   parseReferenceImageMetadataInput,
@@ -165,6 +166,20 @@ referenceImagesRouter.patch('/:assetId', async (req, res, next) => {
     });
 
     res.json({ asset: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+referenceImagesRouter.delete('/:assetId', async (req, res, next) => {
+  try {
+    const asset = await deleteReferenceImage(req.params.assetId);
+    if (!asset) {
+      res.status(404).json({ error: 'Reference image not found' });
+      return;
+    }
+
+    res.json({ asset });
   } catch (error) {
     next(error);
   }

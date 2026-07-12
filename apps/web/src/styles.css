@@ -500,6 +500,7 @@ select:focus {
 .mode,
 .job-item,
 .ghost-button,
+.danger-button,
 .action-list button {
   border: 1px solid #2b3948;
   background: #0d141f;
@@ -535,6 +536,13 @@ select:focus {
 }
 
 .ghost-button {
+  white-space: nowrap;
+}
+
+.danger-button {
+  border-color: rgba(248, 113, 113, 0.44);
+  background: rgba(127, 29, 29, 0.24);
+  color: #fecaca;
   white-space: nowrap;
 }
 
@@ -1049,6 +1057,11 @@ select:focus {
   gap: 14px;
 }
 
+.nested-content {
+  margin-left: 14px;
+  margin-right: 14px;
+}
+
 .reference-grid {
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
 }
@@ -1072,6 +1085,57 @@ select:focus {
 .nested-buttons {
   margin-left: 14px;
   margin-right: 14px;
+}
+
+.generation-queue {
+  display: grid;
+  gap: 10px;
+}
+
+.queue-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  border: 1px solid #263241;
+  border-radius: 8px;
+  background: #0b111a;
+  padding: 10px;
+}
+
+.queue-row strong,
+.queue-row small {
+  display: block;
+}
+
+.queue-row small,
+.queue-row p {
+  color: #8492a6;
+  margin: 3px 0 0;
+  line-height: 1.45;
+}
+
+.queue-row em {
+  color: #5eead4;
+  font-style: normal;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.queue-row.queued .stage-dot {
+  background: #64748b;
+}
+
+.queue-row.running .stage-dot {
+  background: #facc15;
+}
+
+.queue-row.completed .stage-dot {
+  background: #22c55e;
+}
+
+.queue-row.failed .stage-dot {
+  background: #f87171;
 }
 
 .asset-summary-grid {

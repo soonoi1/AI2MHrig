@@ -164,6 +164,24 @@ export async function saveReferenceImage(asset: ReferenceImageAsset): Promise<Re
   return updated;
 }
 
+export async function deleteReferenceImage(assetId: string): Promise<ReferenceImageAsset | null> {
+  const assets = await readAssets();
+  const asset = assets.find((item) => item.id === assetId);
+  if (!asset) {
+    return null;
+  }
+
+  await writeAssets(assets.filter((item) => item.id !== assetId));
+
+  const resolvedImagePath = path.resolve(asset.imagePath);
+  const resolvedLibraryRoot = path.resolve(config.storage.referenceImages);
+  if (resolvedImagePath.startsWith(`${resolvedLibraryRoot}${path.sep}`)) {
+    await fs.rm(path.dirname(resolvedImagePath), { recursive: true, force: true });
+  }
+
+  return asset;
+}
+
 export async function createUploadedReferenceImage(params: {
   tempPath: string;
   originalName: string;

@@ -19,6 +19,7 @@ import type {
 } from '@ai2mhrig/shared';
 import {
   createJob,
+  deleteReferenceImage,
   getHealth,
   getJob,
   getProviderSettings,
@@ -139,6 +140,18 @@ type ImageModelOption = {
   note: string;
 };
 
+type ReferenceGenerationQueueItem = {
+  id: string;
+  title: string;
+  modelName: string;
+  ratio: string;
+  count: number;
+  costHint: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  message: string;
+  createdAt: string;
+};
+
 const navItems: NavItem[] = [
   { key: 'dashboard', label: '总览', description: '项目运行概况' },
   { key: 'referenceImages', label: '人物镜头图库', description: '生成人物参考图片' },
@@ -199,6 +212,13 @@ const referenceStatusLabels: Record<ReferenceImageStatus, string> = {
   ready: '可用于视频',
   used_for_video: '已用于视频',
   rejected: '弃用'
+};
+
+const referenceQueueStatusLabels: Record<ReferenceGenerationQueueItem['status'], string> = {
+  queued: '排队中',
+  running: '生成中',
+  completed: '已完成',
+  failed: '失败'
 };
 
 const intensityLabels: Record<MotionIntensity, string> = {
@@ -1558,6 +1578,13 @@ export default function App() {
               setReferenceImages((current) => current.map((item) => (item.id === asset.id ? asset : item)));
               setSelectedReferenceImageId(asset.id);
             }}
+            onAssetDeleted={(assetId) => {
+              setReferenceImages((current) => {
+                const next = current.filter((item) => item.id !== assetId);
+                setSelectedReferenceImageId(next[0]?.id ?? '');
+                return next;
+              });
+            }}
             onAssetsCreated={(assets) => {
               setReferenceImages((current) => [...assets, ...current]);
               if (assets[0]) {
@@ -2519,6 +2546,7 @@ function ReferenceImagesPage({
   selectedAsset,
   onAssetSelect,
   onAssetUpdated,
+  onAssetDeleted,
   onAssetsCreated,
   onUseForVideo
 }: {
@@ -2527,6 +2555,7 @@ function ReferenceImagesPage({
   selectedAsset?: ReferenceImageAsset;
   onAssetSelect: (assetId: string) => void;
   onAssetUpdated: (asset: ReferenceImageAsset) => void;
+  onAssetDeleted: (assetId: string) => void;
   onAssetsCreated: (assets: ReferenceImageAsset[]) => void;
   onUseForVideo: (asset: ReferenceImageAsset) => void;
 }) {
@@ -2555,7 +2584,7 @@ function ReferenceImagesPage({
           </div>
         </div>
 
-        <ReferenceGeneratorPanel providerSettings={providerSettings} onAssetsCreated={onAssetsCreated} />
+        <ReferenceGeneratorPanel providerSettings={providerSettings} onAssetsCreated={onAssetsCreated} onUseForVideo={onUseForVideo} />
 
         <div className="source-tabs">
           {referenceFilterOptions.map((option) => (
@@ -2625,26 +2654,33 @@ function ReferenceImagesPage({
         )}
       </div>
 
-      <ReferenceImageInspector asset={selectedAsset} onAssetUpdated={onAssetUpdated} onUseForVideo={onUseForVideo} />
+      <ReferenceImageInspector asset={selectedAsset} onAssetDeleted={onAssetDeleted} onAssetUpdated={onAssetUpdated} onUseForVideo={onUseForVideo} />
     </section>
   );
 }
 
 function ReferenceGeneratorPanel({
   providerSettings,
-  onAssetsCreated
+  onAssetsCreated,
+  onUseForVideo
 }: {
   providerSettings: ProviderSettings | null;
   onAssetsCreated: (assets: ReferenceImageAsset[]) => void;
+  onUseForVideo: (asset: ReferenceImageAsset) => void;
 }) {
   const [form, setForm] = useState<ReferenceGenerateState>(() => createInitialReferenceForm(providerSettings));
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [importPath, setImportPath] = useState('');
   const [copyToLibrary, setCopyToLibrary] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [queue, setQueue] = useState<ReferenceGenerationQueueItem[]>([]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const selectedModel = getSelectedImageModel(form.modelName);
+  const safeQuality = normalizeImageSetting(form.quality, selectedModel.qualities, selectedModel.defaultQuality);
+  const safeResolution = normalizeImageSetting(form.resolution, selectedModel.resolutions, selectedModel.defaultResolution);
+  const safeRatio = normalizeImageSetting(form.ratio, selectedModel.ratios, selectedModel.defaultRatio);
+  const safeCount = normalizeImageCount(form.count, selectedModel.counts, selectedModel.defaultCount);
 
   useEffect(() => {
     setForm((current) => {
@@ -2679,23 +2715,48 @@ function ReferenceGeneratorPanel({
     }));
   }
 
+  function addQueueItem(title: string, count = safeCount) {
+    const item: ReferenceGenerationQueueItem = {
+      id: `rq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      modelName: form.modelName,
+      ratio: safeRatio,
+      count,
+      costHint: selectedModel.costHint,
+      status: 'queued',
+      message: '等待提交到 LibTV',
+      createdAt: new Date().toLocaleTimeString()
+    };
+    setQueue((current) => [item, ...current].slice(0, 12));
+    return item.id;
+  }
+
+  function updateQueueItem(id: string, updates: Partial<ReferenceGenerationQueueItem>) {
+    setQueue((current) => current.map((item) => (item.id === id ? { ...item, ...updates } : item)));
+  }
+
   async function handleGenerate() {
+    const queueId = addQueueItem(form.name || '人物镜头图', safeCount);
     setIsGenerating(true);
     setError('');
     setMessage('正在调用 LibTV 生成图片...');
+    updateQueueItem(queueId, { status: 'running', message: '正在调用 LibTV 生成图片' });
     try {
       const payload = await generateReferenceImages(referenceFormToGenerateRequest({
         ...form,
-        quality: normalizeImageSetting(form.quality, selectedModel.qualities, selectedModel.defaultQuality),
-        resolution: normalizeImageSetting(form.resolution, selectedModel.resolutions, selectedModel.defaultResolution),
-        ratio: normalizeImageSetting(form.ratio, selectedModel.ratios, selectedModel.defaultRatio),
-        count: normalizeImageCount(form.count, selectedModel.counts, selectedModel.defaultCount)
+        quality: safeQuality,
+        resolution: safeResolution,
+        ratio: safeRatio,
+        count: safeCount
       }));
       onAssetsCreated(payload.assets);
       setMessage(`已生成 ${payload.assets.length} 张人物镜头图。${payload.logs.at(-1) ?? ''}`);
+      updateQueueItem(queueId, { status: 'completed', message: `已生成 ${payload.assets.length} 张图片` });
     } catch (generateError) {
-      setError(generateError instanceof Error ? generateError.message : String(generateError));
+      const errorMessage = generateError instanceof Error ? generateError.message : String(generateError);
+      setError(errorMessage);
       setMessage('');
+      updateQueueItem(queueId, { status: 'failed', message: errorMessage });
     } finally {
       setIsGenerating(false);
     }
@@ -2709,32 +2770,40 @@ function ReferenceGeneratorPanel({
     setIsGenerating(true);
     setError('');
     setMessage('正在连续生成首批样张...');
+    const batchQueueId = addQueueItem('首批样张批量生成', starterReferencePresets.length);
+    updateQueueItem(batchQueueId, { status: 'running', message: `正在生成 ${starterReferencePresets.length} 个预设` });
     const created: ReferenceImageAsset[] = [];
     try {
       for (const preset of starterReferencePresets) {
+        const presetQueueId = addQueueItem(preset.name, 1);
+        updateQueueItem(presetQueueId, { status: 'running', message: '正在生成当前预设' });
         const request = referenceFormToGenerateRequest({
           ...form,
           ...preset,
           prompt: '',
-          quality: normalizeImageSetting(form.quality, selectedModel.qualities, selectedModel.defaultQuality),
-          resolution: normalizeImageSetting(form.resolution, selectedModel.resolutions, selectedModel.defaultResolution),
-          ratio: normalizeImageSetting(form.ratio, selectedModel.ratios, selectedModel.defaultRatio),
+          quality: safeQuality,
+          resolution: safeResolution,
+          ratio: safeRatio,
           count: 1
         });
         const payload = await generateReferenceImages(request);
         created.push(...payload.assets);
         onAssetsCreated(payload.assets);
+        updateQueueItem(presetQueueId, { status: 'completed', message: `已生成 ${payload.assets.length} 张图片` });
       }
       setMessage(`首批样张已生成 ${created.length} 张。`);
+      updateQueueItem(batchQueueId, { status: 'completed', message: `已生成 ${created.length} 张图片` });
     } catch (batchError) {
-      setError(batchError instanceof Error ? batchError.message : String(batchError));
+      const errorMessage = batchError instanceof Error ? batchError.message : String(batchError);
+      setError(errorMessage);
       setMessage(created.length ? `已生成 ${created.length} 张，后续预设中断。` : '');
+      updateQueueItem(batchQueueId, { status: 'failed', message: errorMessage });
     } finally {
       setIsGenerating(false);
     }
   }
 
-  async function handleUpload() {
+  async function handleUpload(goNext = false) {
     if (!uploadFile) {
       setError('请先选择一张本地图片。');
       return;
@@ -2746,6 +2815,9 @@ function ReferenceGeneratorPanel({
       onAssetsCreated([asset]);
       setUploadFile(null);
       setMessage('图片已上传到人物镜头图库。');
+      if (goNext) {
+        onUseForVideo(asset);
+      }
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : String(uploadError));
     } finally {
@@ -2753,7 +2825,7 @@ function ReferenceGeneratorPanel({
     }
   }
 
-  async function handleImport() {
+  async function handleImport(goNext = false) {
     if (!importPath.trim()) {
       setError('请填写本地图片路径。');
       return;
@@ -2765,6 +2837,9 @@ function ReferenceGeneratorPanel({
       onAssetsCreated([asset]);
       setImportPath('');
       setMessage('本地图片已加入人物镜头图库。');
+      if (goNext) {
+        onUseForVideo(asset);
+      }
     } catch (importError) {
       setError(importError instanceof Error ? importError.message : String(importError));
     } finally {
@@ -2780,112 +2855,169 @@ function ReferenceGeneratorPanel({
       </summary>
 
       <div className="reference-builder">
-        <div className="two-col">
-          <label>
-            图片模型
-            <select value={form.modelName} onChange={(event) => updateModel(event.target.value)}>
-              {imageModelOptions.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            预计消耗
-            <input value={selectedModel.costHint} readOnly />
-          </label>
-          <label>
-            质量
-            <select value={normalizeImageSetting(form.quality, selectedModel.qualities, selectedModel.defaultQuality)} onChange={(event) => updateForm('quality', event.target.value)}>
-              {selectedModel.qualities.map((option) => (
-                <option key={option} value={option}>{option}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            清晰度
-            <select value={normalizeImageSetting(form.resolution, selectedModel.resolutions, selectedModel.defaultResolution)} onChange={(event) => updateForm('resolution', event.target.value)}>
-              {selectedModel.resolutions.map((option) => (
-                <option key={option} value={option}>{option}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            画面比例
-            <select value={normalizeImageSetting(form.ratio, selectedModel.ratios, selectedModel.defaultRatio)} onChange={(event) => updateForm('ratio', event.target.value)}>
-              {selectedModel.ratios.map((option) => (
-                <option key={option} value={option}>{option}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            生成张数
-            <select value={normalizeImageCount(form.count, selectedModel.counts, selectedModel.defaultCount)} onChange={(event) => updateForm('count', Number(event.target.value))}>
-              {selectedModel.counts.map((option) => (
-                <option key={option} value={option}>{option} 张</option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <p className="hint-text">{selectedModel.state}。{selectedModel.note}</p>
-
-        <ReferenceMetadataFields
-          metadata={form}
-          onChange={(metadata) => setForm((current) => ({ ...current, ...metadata }))}
-        />
-
-        <div className="prompt-toolbox">
-          <div>
-            <span className="field-title">首批样张预设</span>
-            <p>先套用一个组合看提示词，也可以确认后连续生成一批基础人物参考图。</p>
+        <details className="fold-panel nested-fold" open>
+          <summary>
+            <span>提示词</span>
+            <small>最常用，先写这里</small>
+          </summary>
+          <div className="nested-content">
+            <label>
+              生成提示词
+              <textarea value={form.prompt || buildReferencePrompt(form)} onChange={(event) => updateForm('prompt', event.target.value)} rows={5} />
+            </label>
+            <label>
+              排除内容
+              <textarea value={form.negativePrompt} onChange={(event) => updateForm('negativePrompt', event.target.value)} rows={2} />
+            </label>
           </div>
-          <div className="chip-row">
-            {starterReferencePresets.map((preset) => (
-              <button key={preset.name} type="button" onClick={() => applyPreset(preset)}>{preset.name}</button>
-            ))}
-          </div>
-          <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleGenerateStarterBatch()}>
-            生成首批样张
-          </button>
-        </div>
+        </details>
 
-        <label>
-          生成提示词
-          <textarea value={form.prompt || buildReferencePrompt(form)} onChange={(event) => updateForm('prompt', event.target.value)} rows={5} />
-        </label>
-        <label>
-          排除内容
-          <textarea value={form.negativePrompt} onChange={(event) => updateForm('negativePrompt', event.target.value)} rows={2} />
-        </label>
+        <details className="fold-panel nested-fold" open>
+          <summary>
+            <span>模型、尺寸与积分</span>
+            <small>{form.modelName} · {safeRatio} · {safeCount} 张</small>
+          </summary>
+          <div className="nested-content">
+            <div className="model-status-card reference-cost-card">
+              <div>
+                <span>模型</span>
+                <strong>{selectedModel.label}</strong>
+              </div>
+              <div>
+                <span>尺寸比例与数量</span>
+                <strong>{safeRatio} · {safeResolution} · {safeCount} 张</strong>
+              </div>
+              <div>
+                <span>预估积分消耗</span>
+                <strong>{selectedModel.costHint}</strong>
+              </div>
+            </div>
+
+            <div className="two-col">
+              <label>
+                图片模型
+                <select value={form.modelName} onChange={(event) => updateModel(event.target.value)}>
+                  {imageModelOptions.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                质量
+                <select value={safeQuality} onChange={(event) => updateForm('quality', event.target.value)}>
+                  {selectedModel.qualities.map((option) => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                清晰度
+                <select value={safeResolution} onChange={(event) => updateForm('resolution', event.target.value)}>
+                  {selectedModel.resolutions.map((option) => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                尺寸比例
+                <select value={safeRatio} onChange={(event) => updateForm('ratio', event.target.value)}>
+                  {selectedModel.ratios.map((option) => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                生成数量
+                <select value={safeCount} onChange={(event) => updateForm('count', Number(event.target.value))}>
+                  {selectedModel.counts.map((option) => (
+                    <option key={option} value={option}>{option} 张</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <p className="hint-text">{selectedModel.state}。{selectedModel.note}</p>
+          </div>
+        </details>
+
+        <details className="fold-panel nested-fold">
+          <summary>
+            <span>人物分类标签</span>
+            <small>年龄、族裔、发型、镜头</small>
+          </summary>
+          <div className="nested-content">
+            <ReferenceMetadataFields
+              metadata={form}
+              onChange={(metadata) => setForm((current) => ({ ...current, ...metadata }))}
+            />
+          </div>
+        </details>
+
+        <details className="fold-panel nested-fold">
+          <summary>
+            <span>预设组合</span>
+            <small>快速套用常见人物</small>
+          </summary>
+          <div className="nested-content">
+            <div className="prompt-toolbox">
+              <div>
+                <span className="field-title">首批样张预设</span>
+                <p>先套用一个组合看提示词，也可以确认后连续生成一批基础人物参考图。</p>
+              </div>
+              <div className="chip-row">
+                {starterReferencePresets.map((preset) => (
+                  <button key={preset.name} type="button" onClick={() => applyPreset(preset)}>{preset.name}</button>
+                ))}
+              </div>
+              <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleGenerateStarterBatch()}>
+                生成首批样张
+              </button>
+            </div>
+          </div>
+        </details>
 
         <div className="button-row">
           <button className="primary-button compact" disabled={isGenerating} type="button" onClick={() => void handleGenerate()}>
-            {isGenerating ? '处理中...' : '生成并保存图片'}
+            {isGenerating ? '生成中...' : '生成并保存图片'}
           </button>
         </div>
+
+        <details className="fold-panel nested-fold" open>
+          <summary>
+            <span>生成队列与状态</span>
+            <small>{queue.length ? `${queue.length} 条记录` : '暂无生成任务'}</small>
+          </summary>
+          <div className="nested-content">
+            <ReferenceGenerationQueue queue={queue} />
+          </div>
+        </details>
 
         <details className="fold-panel nested-fold">
           <summary>
             <span>手动添加图片</span>
-            <small>上传或导入已有模特图</small>
+            <small>上传或导入已有模特图，也可以直接进入视频生成</small>
           </summary>
-          <div className="two-col">
-            <label>
-              上传图片
-              <input type="file" accept="image/*" onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)} />
-            </label>
-            <label>
-              本地图片路径
-              <input value={importPath} onChange={(event) => setImportPath(event.target.value)} placeholder="例如 D:\\素材\\人物.png" />
-            </label>
-            <label className="check-row">
-              <input type="checkbox" checked={copyToLibrary} onChange={(event) => setCopyToLibrary(event.target.checked)} />
-              复制到图库目录
-            </label>
-          </div>
-          <div className="button-row nested-buttons">
-            <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleUpload()}>上传到图库</button>
-            <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleImport()}>导入路径</button>
+          <div className="nested-content">
+            <div className="two-col">
+              <label>
+                上传图片
+                <input type="file" accept="image/*" onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)} />
+              </label>
+              <label>
+                本地图片路径
+                <input value={importPath} onChange={(event) => setImportPath(event.target.value)} placeholder="例如 D:\\素材\\人物.png" />
+              </label>
+              <label className="check-row">
+                <input type="checkbox" checked={copyToLibrary} onChange={(event) => setCopyToLibrary(event.target.checked)} />
+                复制到图库目录
+              </label>
+            </div>
+            <div className="button-row">
+              <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleUpload(false)}>上传到图库</button>
+              <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleUpload(true)}>上传并进入视频生成</button>
+              <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleImport(false)}>导入路径</button>
+              <button className="ghost-button" disabled={isGenerating} type="button" onClick={() => void handleImport(true)}>导入并进入视频生成</button>
+            </div>
           </div>
         </details>
 
@@ -2893,6 +3025,28 @@ function ReferenceGeneratorPanel({
         {error && <p className="error-text">{error}</p>}
       </div>
     </details>
+  );
+}
+
+function ReferenceGenerationQueue({ queue }: { queue: ReferenceGenerationQueueItem[] }) {
+  if (!queue.length) {
+    return <p className="empty-state">还没有图片生成任务。点击“生成并保存图片”后会在这里显示状态。</p>;
+  }
+
+  return (
+    <div className="generation-queue">
+      {queue.map((item) => (
+        <div key={item.id} className={`queue-row ${item.status}`}>
+          <span className="stage-dot" />
+          <div>
+            <strong>{item.title}</strong>
+            <small>{item.modelName} · {item.ratio} · {item.count} 张 · {item.costHint}</small>
+            <p>{item.message}</p>
+          </div>
+          <em>{referenceQueueStatusLabels[item.status]}</em>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -2979,10 +3133,12 @@ function OptionSelect({ label, value, options, onChange }: { label: string; valu
 
 function ReferenceImageInspector({
   asset,
+  onAssetDeleted,
   onAssetUpdated,
   onUseForVideo
 }: {
   asset?: ReferenceImageAsset;
+  onAssetDeleted: (assetId: string) => void;
   onAssetUpdated: (asset: ReferenceImageAsset) => void;
   onUseForVideo: (asset: ReferenceImageAsset) => void;
 }) {
@@ -3014,6 +3170,15 @@ function ReferenceImageInspector({
 
   async function handleOpenFolder() {
     await openReferenceImageFolder(currentAsset.id);
+  }
+
+  async function handleDelete() {
+    if (!window.confirm(`确认删除“${currentAsset.name}”吗？图库副本会被移除，原始本地图片不会被删除。`)) {
+      return;
+    }
+
+    await deleteReferenceImage(currentAsset.id);
+    onAssetDeleted(currentAsset.id);
   }
 
   return (
@@ -3051,6 +3216,9 @@ function ReferenceImageInspector({
         </button>
         <button className="ghost-button" type="button" onClick={() => void handleOpenFolder()}>
           在资源管理器中显示
+        </button>
+        <button className="danger-button" type="button" onClick={() => void handleDelete()}>
+          删除图片
         </button>
       </div>
 

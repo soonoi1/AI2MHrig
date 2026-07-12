@@ -256,6 +256,19 @@ export async function updateReferenceImage(assetId: string, metadata: ReferenceI
   return payload.asset;
 }
 
+export async function deleteReferenceImage(assetId: string): Promise<ReferenceImageAsset> {
+  const response = await fetch(`${API_ROOT}/reference-images/${assetId}`, {
+    method: 'DELETE'
+  });
+
+  if (!response.ok) {
+    throw new Error('人物镜头图删除失败');
+  }
+
+  const payload = (await response.json()) as ReferenceImageResponse;
+  return payload.asset;
+}
+
 export async function openReferenceImageFolder(assetId: string): Promise<void> {
   const response = await fetch(`${API_ROOT}/reference-images/${assetId}/open-folder`, {
     method: 'POST'
