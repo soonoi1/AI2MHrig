@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  ConversionCapabilitiesResponse,
+  ConversionJob,
+  ConversionMode,
+  CreateConversionRequest,
   CreateJobRequest,
   GenerateReferenceImagesRequest,
   JobRecord,
+  MotionAsset,
+  MotionAssetType,
   MotionIntensity,
   OutputMode,
   ProviderSettings,
@@ -18,25 +24,35 @@ import type {
   VideoProviderId
 } from '@ai2mhrig/shared';
 import {
+  createConversion,
   createJob,
   deleteReferenceImage,
+  getConversionCapabilities,
+  getConversionJob,
   getHealth,
   getJob,
   getProviderSettings,
   generateReferenceImages,
   importReferenceImage,
   importSourceVideo,
+  listConversionJobs,
   listJobs,
+  listMotionAssets,
   listReferenceImages,
   listSourceVideos,
   openReferenceImageFolder,
+  openConversionOutput,
+  openMotionAssetFolder,
   openSourceVideoFolder,
+  retryConversion,
   saveProviderSettings,
   updateReferenceImage,
   updateSourceVideo,
+  uploadMotionAsset,
   uploadReferenceImage,
   uploadSourceVideo
 } from './api';
+import { videoPromptCategories, videoPromptPresets, type VideoPromptPreset } from './promptPresets';
 import './styles.css';
 
 type PageKey =
@@ -103,7 +119,6 @@ type ReferenceGenerateState = ReferenceImageFormState & {
 type SourceFilterKey = 'all' | 'face' | 'body' | 'face_body' | 'idle' | 'gesture' | 'uncategorized';
 type ReferenceFilterKey = 'all' | ReferenceImageShotType | 'ready' | 'generated' | 'manual';
 type ResolutionOption = '480p' | '720p' | '1080p' | '4k';
-type PromptTemplateKey = 'idleFace' | 'smileLoop' | 'talkingSupport' | 'bodyIdle' | 'gestureExplain';
 
 type VideoModelOption = {
   value: string;
@@ -111,6 +126,7 @@ type VideoModelOption = {
   vendor: string;
   vip?: boolean;
   modeType: string;
+  ratios?: string[];
   resolutions: ResolutionOption[];
   defaultResolution: ResolutionOption;
   duration: {
@@ -192,6 +208,32 @@ const sourceStatusLabels: Record<SourceVideoStatus, string> = {
   converted: '已转换',
   failed: '失败',
   rejected: '弃用'
+};
+
+const conversionStatusLabels: Record<ConversionJob['status'], string> = {
+  queued: '排队中',
+  preparing: '准备素材中',
+  running_ue: 'UE 5.8 转换中',
+  completed: '转换完成',
+  failed: '转换失败'
+};
+
+const conversionModeLabels: Record<ConversionMode, string> = {
+  face: '面部动作',
+  body: '身体动作',
+  face_and_body: '面部 + 身体'
+};
+
+const motionAssetTypeLabels: Record<MotionAssetType, string> = {
+  face: '面部动作',
+  body: '身体动作',
+  face_and_body: '面部 + 身体',
+  unknown: '未分类'
+};
+
+const motionAssetSourceLabels: Record<MotionAsset['source'], string> = {
+  conversion: '转换任务生成',
+  manual_upload: '手动导入'
 };
 
 const referenceSourceTypeLabels: Record<ReferenceImageSourceType, string> = {
@@ -302,6 +344,38 @@ const referenceTagSuggestions = ['视频驱动参考图', '面部清晰', '五�
 
 const imageModelOptions: ImageModelOption[] = [
   {
+    value: 'Lib Navo Pro',
+    label: 'Lib Navo Pro（高质量）',
+    vendor: 'LibTV',
+    qualities: ['1K', '2K', '4K'],
+    resolutions: ['由质量决定'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '4:5', '5:4', '9:16', '16:9', '21:9'],
+    counts: [1, 2, 4],
+    defaultQuality: '2K',
+    defaultResolution: '由质量决定',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: '高质量全能图片模型',
+    costHint: '中高消耗，正式出图时使用',
+    note: '你提到的 nano pro 在 LibTV 当前模型列表中的实际名称是 Lib Navo Pro，人物一致性和图片编辑能力较强。'
+  },
+  {
+    value: 'Lib Navo 2',
+    label: 'Lib Navo 2（快速）',
+    vendor: 'LibTV',
+    qualities: ['1K', '2K', '4K'],
+    resolutions: ['由质量决定'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '4:5', '5:4', '9:16', '16:9', '21:9'],
+    counts: [1, 2, 4],
+    defaultQuality: '2K',
+    defaultResolution: '由质量决定',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: '快速全能图片模型',
+    costHint: '中等消耗，适合快速试图',
+    note: '支持联网搜索，出图速度比高质量版更快。'
+  },
+  {
     value: 'Lib Image',
     label: 'Lib Image',
     vendor: 'LibTV',
@@ -380,7 +454,32 @@ const imageModelOptions: ImageModelOption[] = [
     state: '文字理解强',
     costHint: '按平台实际扣除',
     note: '主要用于对中文提示词理解做对比，参数会按 LibTV schema 自动裁剪。'
-  }
+  },
+  ...[
+    ['悠船 V8.1', '悠船 V8.1（写实审美）', '电影感和画面细节较强'],
+    ['悠船 V7', '悠船 V7（电影质感）', '适合创意人物与电影质感画面'],
+    ['悠船 Niji 7', '悠船 Niji 7（动漫风格）', '适合动漫和风格化人物，不建议用于写实骨骼参考'],
+    ['Seedream 4.5', 'Seedream 4.5', '多人物一致性较好，适合中文人物提示词'],
+    ['Z-image Turbo', 'Z-image Turbo（极速写实）', '生成速度快，适合低成本筛选写实人物'],
+    ['Lib Navo', 'Lib Navo（基础版）', '语义理解较强，适合基础图片生成与编辑'],
+    ['Qwen Edit', 'Qwen Edit（图片编辑）', '主要用于修改已有图片，纯文字生图能力以平台实际结果为准'],
+    ['Seedream 4.0', 'Seedream 4.0', '生成速度快，适合基础人物样张']
+  ].map(([value, label, note]) => ({
+    value,
+    label,
+    vendor: 'LibTV',
+    qualities: ['默认'],
+    resolutions: ['默认'],
+    ratios: ['1:1', '2:3', '3:4', '4:3', '3:2', '9:16', '16:9'],
+    counts: [1],
+    defaultQuality: '默认',
+    defaultResolution: '默认',
+    defaultRatio: '1:1',
+    defaultCount: 1,
+    state: 'LibTV 当前可用模型',
+    costHint: '按 LibTV 平台实际扣除',
+    note
+  }))
 ];
 
 const starterReferencePresets: Array<Pick<ReferenceGenerateState, 'name' | 'shotType' | 'ageGroup' | 'gender' | 'ethnicity' | 'skinTone' | 'hairStyle' | 'hairColor' | 'faceShape' | 'bodyType' | 'style' | 'camera' | 'lighting' | 'clothing' | 'background' | 'tags' | 'usageTags'>> = [
@@ -768,59 +867,6 @@ const mockModelOptions: VideoModelOption[] = [
   }
 ];
 
-const promptTemplates: Record<PromptTemplateKey, { label: string; prompt: string; negativePrompt: string; action: string; expression: string; outputMode: OutputMode }> = {
-  idleFace: {
-    label: '面部待机循环',
-    action: '中性待机眨眼循环',
-    expression: '中性平静',
-    outputMode: 'face',
-    prompt:
-      '生成一段 4 秒左右的数字人面部驱动视频。保持同一个人物身份，正脸近景，固定镜头，稳定光照，干净背景。动作只需要自然呼吸、轻微眨眼、很小的头部微动，表情保持中性平静，并在结尾回到接近开头的姿态。不要镜头移动，不要切镜头，不要缩放，不要张嘴说话，不要夸张表情。',
-    negativePrompt:
-      '镜头切换，镜头缩放，大幅转头，张嘴说话，夸张表情，运动模糊，身份漂移，帽子变形，背景变化，多人出现'
-  },
-  smileLoop: {
-    label: '自然微笑循环',
-    action: '自然微笑出现',
-    expression: '开心',
-    outputMode: 'face',
-    prompt:
-      '生成一段 4 秒左右的数字人面部表情视频。人物保持正脸和固定机位，表情从中性自然过渡到轻微微笑，再回到接近开头的平静状态。动作幅度要小，眼神稳定，光照和背景保持不变，适合做状态融合。',
-    negativePrompt:
-      '夸张大笑，露齿过多，张嘴说话，镜头移动，脸部变形，身份漂移，强烈运动模糊，背景变化'
-  },
-  talkingSupport: {
-    label: '说话辅助表情',
-    action: '安静讲解辅助表情',
-    expression: '思考',
-    outputMode: 'face',
-    prompt:
-      '生成一段 4 秒左右的数字人讲解辅助表情视频。人物保持正脸固定镜头，轻微眨眼、轻微点头，嘴部尽量闭合或只有非常小的自然变化，不要形成明确台词口型。整体适合后续与语音口型或动作状态叠加。',
-    negativePrompt:
-      '明显说话口型，张大嘴，夸张表情，大幅摇头，镜头切换，镜头缩放，身份变化，背景变化'
-  },
-  bodyIdle: {
-    label: '全身待机循环',
-    action: '全身站姿待机循环',
-    expression: '中性',
-    outputMode: 'body',
-    prompt:
-      '生成一段 4 秒左右的数字人全身站姿待机视频。固定镜头，人物全身可见，手脚不要被遮挡。动作只包含自然呼吸、极小的重心变化和轻微手臂自然摆动，结尾回到接近开头姿态，适合做循环状态。',
-    negativePrompt:
-      '跑跳，大幅挥手，手指变形，脚部裁切，身体扭曲，镜头移动，背景变化，多人出现，运动模糊'
-  },
-  gestureExplain: {
-    label: '讲解轻手势',
-    action: '讲解时轻微手势',
-    expression: '中性',
-    outputMode: 'face_and_body',
-    prompt:
-      '生成一段 4 秒左右的数字人讲解手势视频。人物保持稳定站姿和固定镜头，做一次轻微、自然、幅度不大的说明手势，然后回到稳定姿态。表情保持友好中性，手部清晰，不要遮挡脸部，适合后续动作混合。',
-    negativePrompt:
-      '大幅挥手，快速移动，手指变形，遮挡脸部，镜头切换，镜头缩放，身体扭曲，多人出现，背景变化'
-  }
-};
-
 const emotionLabels = emotionOptions.map((option) => option.label);
 
 const commonTagLabels: Record<string, string> = {
@@ -848,6 +894,9 @@ const commonTagLabels: Record<string, string> = {
 
 const initialForm: CreateJobRequest = {
   provider: 'libtv',
+  modelName: 'Seedance 2.0 Mini',
+  aspectRatio: '16:9',
+  estimatedCost: '预估低消耗',
   prompt:
     '生成一段 4 秒左右的数字人面部驱动视频。保持同一个人物身份，正脸近景，固定镜头，稳定光照，干净背景。动作只需要自然呼吸、轻微眨眼、很小的头部微动，表情保持中性平静，并在结尾回到接近开头的姿态。不要镜头移动，不要切镜头，不要缩放，不要张嘴说话，不要夸张表情。',
   negativePrompt:
@@ -1340,15 +1389,243 @@ function formatVideoMeta(asset: SourceVideoAsset) {
   return `${size} · ${fps}`;
 }
 
+function getJobCostDisplay(job: JobRecord) {
+  const actualCostLog = job.logs.find((log) => /本次消耗 credit[：:]/i.test(log));
+  const actualCost = actualCostLog?.match(/本次消耗 credit[：:]\s*([\d.]+)/i)?.[1];
+  return actualCost ? `实际 ${actualCost} 点` : job.input.estimatedCost || '旧任务未记录';
+}
+
+function ZoomableImagePreview({ src, alt }: { src: string; alt: string }) {
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ pointerId: number; x: number; y: number; startX: number; startY: number } | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const [scale, setScale] = useState(1);
+  const [position, setPosition] = useState({ x: 0, y: 0 });
+  const [viewerSize, setViewerSize] = useState<{ width: number | null; height: number }>({ width: null, height: 520 });
+
+  useEffect(() => {
+    setScale(1);
+    setPosition({ x: 0, y: 0 });
+    setViewerSize({ width: null, height: 520 });
+  }, [src]);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  function updateScale(nextScale: number) {
+    const normalized = Math.min(5, Math.max(0.25, Number(nextScale.toFixed(2))));
+    setScale(normalized);
+    if (normalized <= 1) {
+      setPosition({ x: 0, y: 0 });
+    }
+  }
+
+  function handleWheel(event: React.WheelEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    updateScale(scale + (event.deltaY < 0 ? 0.2 : -0.2));
+  }
+
+  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (scale === 1) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = { pointerId: event.pointerId, x: position.x, y: position.y, startX: event.clientX, startY: event.clientY };
+  }
+
+  function handlePointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    setPosition({ x: drag.x + event.clientX - drag.startX, y: drag.y + event.clientY - drag.startY });
+  }
+
+  function handlePointerUp(event: React.PointerEvent<HTMLDivElement>) {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+  }
+
+  function handleResizeStart(event: React.PointerEvent<HTMLButtonElement>) {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = viewer.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const parentWidth = viewer.parentElement?.clientWidth || rect.width;
+    const handleMove = (moveEvent: PointerEvent) => {
+      setViewerSize({
+        width: Math.min(parentWidth, Math.max(320, rect.width + moveEvent.clientX - startX)),
+        height: Math.min(1200, Math.max(240, rect.height + moveEvent.clientY - startY))
+      });
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      resizeCleanupRef.current = null;
+    };
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }
+
+  function resetViewer() {
+    setViewerSize({ width: null, height: 520 });
+    updateScale(1);
+  }
+
+  return (
+    <div
+      ref={viewerRef}
+      className="image-viewer"
+      style={{ width: viewerSize.width ? `${viewerSize.width}px` : '100%', height: `${viewerSize.height}px` }}
+    >
+      <div
+        className={scale !== 1 ? 'image-viewer-viewport zoomed' : 'image-viewer-viewport'}
+        onWheel={handleWheel}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+      >
+        <img src={src} alt={alt} draggable={false} style={{ transform: `translate(${position.x}px, ${position.y}px) scale(${scale})` }} />
+      </div>
+      <div className="image-viewer-controls" aria-label="图片查看控制">
+        <button type="button" title="缩小图片" aria-label="缩小图片" onClick={() => updateScale(scale - 0.2)}>−</button>
+        <span>{Math.round(scale * 100)}%</span>
+        <button type="button" title="放大图片" aria-label="放大图片" onClick={() => updateScale(scale + 0.2)}>+</button>
+        <button type="button" title="恢复完整视图" aria-label="恢复完整视图" onClick={() => updateScale(1)}>↺</button>
+      </div>
+      <button
+        className="image-viewer-resize-handle"
+        type="button"
+        title="拖动调整预览窗口大小，双击恢复默认大小"
+        aria-label="调整预览窗口大小"
+        onPointerDown={handleResizeStart}
+        onDoubleClick={resetViewer}
+      >
+        ↘
+      </button>
+    </div>
+  );
+}
+
+function PromptPresetLibrary({ onApply }: { onApply: (preset: VideoPromptPreset) => void }) {
+  const [activeCategory, setActiveCategory] = useState('all');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [favorites, setFavorites] = useState<string[]>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem('ai2mhrig-video-prompt-favorites') || '[]') as string[];
+    } catch {
+      return [];
+    }
+  });
+
+  const filteredPresets = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return videoPromptPresets.filter((preset) => {
+      const categoryMatches =
+        activeCategory === 'all' ||
+        (activeCategory === 'favorites' ? favorites.includes(preset.id) : preset.category === activeCategory);
+      const searchMatches = !term || `${preset.label} ${preset.prompt} ${preset.action}`.toLowerCase().includes(term);
+      return categoryMatches && searchMatches;
+    });
+  }, [activeCategory, favorites, search]);
+
+  const pageSize = 20;
+  const totalPages = Math.max(1, Math.ceil(filteredPresets.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const visiblePresets = filteredPresets.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  function toggleFavorite(presetId: string) {
+    setFavorites((current) => {
+      const next = current.includes(presetId) ? current.filter((id) => id !== presetId) : [...current, presetId];
+      window.localStorage.setItem('ai2mhrig-video-prompt-favorites', JSON.stringify(next));
+      return next;
+    });
+  }
+
+  function changeCategory(category: string) {
+    setActiveCategory(category);
+    setPage(1);
+  }
+
+  return (
+    <div className="prompt-preset-library">
+      <div className="prompt-library-toolbar">
+        <input
+          value={search}
+          onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+          placeholder="搜索动作、情绪或用途"
+        />
+        <span>共 {videoPromptPresets.length} 条预设</span>
+      </div>
+      <div className="prompt-category-tabs">
+        <button type="button" className={activeCategory === 'favorites' ? 'active favorite' : 'favorite'} onClick={() => changeCategory('favorites')}>
+          ♥ 常用 {favorites.length}
+        </button>
+        <button type="button" className={activeCategory === 'all' ? 'active' : ''} onClick={() => changeCategory('all')}>全部</button>
+        {videoPromptCategories.map((category) => (
+          <button key={category.id} type="button" className={activeCategory === category.id ? 'active' : ''} onClick={() => changeCategory(category.id)}>
+            {category.label}
+          </button>
+        ))}
+      </div>
+      {visiblePresets.length ? (
+        <div className="prompt-preset-grid">
+          {visiblePresets.map((preset) => {
+            const favorite = favorites.includes(preset.id);
+            return (
+              <article key={preset.id} className="prompt-preset-item">
+                <button className="prompt-preset-apply" type="button" onClick={() => onApply(preset)}>
+                  <strong>{preset.label}</strong>
+                  <small>{preset.prompt.split('\n')[2]}</small>
+                </button>
+                <button
+                  className={favorite ? 'favorite-button active' : 'favorite-button'}
+                  type="button"
+                  title={favorite ? '取消常用' : '加入常用'}
+                  aria-label={favorite ? `取消收藏 ${preset.label}` : `收藏 ${preset.label}`}
+                  onClick={() => toggleFavorite(preset.id)}
+                >
+                  {favorite ? '♥' : '♡'}
+                </button>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="empty-state">这个分类还没有收藏的预设。</p>
+      )}
+      {totalPages > 1 && (
+        <div className="pagination-row">
+          <button type="button" disabled={safePage <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>上一页</button>
+          <span>第 {safePage} / {totalPages} 页</span>
+          <button type="button" disabled={safePage >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>下一页</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [activePage, setActivePage] = useState<PageKey>('dashboard');
   const [form, setForm] = useState<CreateJobRequest>(initialForm);
   const [image, setImage] = useState<File | null>(null);
   const [preview, setPreview] = useState<string>('');
   const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const [conversionJobs, setConversionJobs] = useState<ConversionJob[]>([]);
+  const [conversionCapabilities, setConversionCapabilities] = useState<ConversionCapabilitiesResponse | null>(null);
+  const [motionAssets, setMotionAssets] = useState<MotionAsset[]>([]);
   const [referenceImages, setReferenceImages] = useState<ReferenceImageAsset[]>([]);
   const [sourceVideos, setSourceVideos] = useState<SourceVideoAsset[]>([]);
   const [activeJobId, setActiveJobId] = useState<string>('');
+  const [activeConversionId, setActiveConversionId] = useState<string>('');
+  const [selectedMotionAssetId, setSelectedMotionAssetId] = useState<string>('');
+  const [conversionSourceId, setConversionSourceId] = useState<string>('');
   const [selectedReferenceImageId, setSelectedReferenceImageId] = useState<string>('');
   const [selectedAssetId, setSelectedAssetId] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1361,6 +1638,10 @@ export default function App() {
     () => jobs.find((job) => job.jobId === activeJobId) ?? jobs[0],
     [activeJobId, jobs]
   );
+  const activeConversion = useMemo(
+    () => conversionJobs.find((job) => job.id === activeConversionId) ?? conversionJobs[0],
+    [activeConversionId, conversionJobs]
+  );
   const selectedAsset = useMemo(
     () => sourceVideos.find((asset) => asset.id === selectedAssetId) ?? sourceVideos[0],
     [selectedAssetId, sourceVideos]
@@ -1369,9 +1650,20 @@ export default function App() {
     () => referenceImages.find((asset) => asset.id === selectedReferenceImageId) ?? referenceImages[0],
     [referenceImages, selectedReferenceImageId]
   );
+  const selectedMotionAsset = useMemo(
+    () => motionAssets.find((asset) => asset.id === selectedMotionAssetId) ?? motionAssets[0],
+    [motionAssets, selectedMotionAssetId]
+  );
 
   const runningJobs = jobs.filter((job) => ['pending', 'generating_video', 'converting_ue'].includes(job.status));
   const failedJobs = jobs.filter((job) => job.status === 'failed');
+  const activeConversionIds = useMemo(
+    () => conversionJobs
+      .filter((job) => ['queued', 'preparing', 'running_ue'].includes(job.status))
+      .map((job) => job.id),
+    [conversionJobs]
+  );
+  const activeConversionPollingKey = activeConversionIds.join('|');
 
   useEffect(() => {
     void refreshAll();
@@ -1393,12 +1685,42 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeJob]);
 
+  useEffect(() => {
+    if (!activeConversionIds.length) {
+      return;
+    }
+
+    async function pollActiveConversions() {
+      try {
+        const updatedJobs = await Promise.all(activeConversionIds.map((jobId) => getConversionJob(jobId)));
+        const updatedById = new Map(updatedJobs.map((job) => [job.id, job]));
+        setConversionJobs((current) => current.map((job) => updatedById.get(job.id) ?? job));
+        if (updatedJobs.some((job) => job.status === 'completed')) {
+          await Promise.all([refreshSourceVideos(), refreshMotionAssets()]);
+        }
+        if (updatedJobs.some((job) => job.status === 'completed' || job.status === 'failed')) {
+          setConversionCapabilities(await getConversionCapabilities());
+        }
+      } catch {
+        // The next interval retries transient API or UE startup failures.
+      }
+    }
+
+    void pollActiveConversions();
+    const timer = window.setInterval(() => void pollActiveConversions(), 2000);
+
+    return () => window.clearInterval(timer);
+  }, [activeConversionPollingKey]);
+
   async function refreshAll() {
     await Promise.all([
       getHealth().then((health) => setProvider(health.provider)).catch(() => setProvider('offline')),
       refreshJobs(),
+      refreshConversions(),
+      refreshMotionAssets(),
       refreshReferenceImages(),
       refreshSourceVideos(),
+      getConversionCapabilities().then(setConversionCapabilities),
       getProviderSettings().then((settings) => {
         setProviderSettings(settings);
         setForm((current) => ({ ...current, provider: current.provider ?? settings.activeProvider }));
@@ -1422,12 +1744,34 @@ export default function App() {
     }
   }
 
+  async function refreshConversions() {
+    const loaded = await listConversionJobs();
+    setConversionJobs(loaded);
+    if (loaded[0] && !activeConversionId) {
+      setActiveConversionId(loaded[0].id);
+    }
+  }
+
+  async function refreshMotionAssets() {
+    const loaded = await listMotionAssets();
+    setMotionAssets(loaded);
+    if (loaded[0] && !selectedMotionAssetId) {
+      setSelectedMotionAssetId(loaded[0].id);
+    }
+  }
+
   async function refreshReferenceImages() {
     const loaded = await listReferenceImages();
     setReferenceImages(loaded);
     if (loaded[0] && !selectedReferenceImageId) {
       setSelectedReferenceImageId(loaded[0].id);
     }
+  }
+
+  function handleOpenConversion(asset: SourceVideoAsset) {
+    setSelectedAssetId(asset.id);
+    setConversionSourceId(asset.id);
+    setActivePage('conversionQueue');
   }
 
   function updateForm<K extends keyof CreateJobRequest>(key: K, value: CreateJobRequest[K]) {
@@ -1488,7 +1832,23 @@ export default function App() {
         setProviderSettings(saved);
         setProvider(saved.activeProvider);
       }
-      const job = await createJob(form, image);
+      const activeProvider = (form.provider ?? providerSettings?.activeProvider ?? 'libtv') as VideoProviderId;
+      const modelName =
+        activeProvider === 'jimeng'
+          ? providerSettings?.jimeng.modelVersion ?? form.modelName
+          : activeProvider === 'libtv'
+            ? providerSettings?.libtv.modelName ?? form.modelName
+            : mockModelOptions[0].value;
+      const model = getSelectedModel(activeProvider, modelName || '');
+      const job = await createJob(
+        {
+          ...form,
+          modelName,
+          aspectRatio: activeProvider === 'jimeng' ? '跟随输入图片' : form.aspectRatio || providerSettings?.libtv.ratio || '16:9',
+          estimatedCost: getResolutionCost(model, form.resolution)
+        },
+        image
+      );
       setJobs((current) => [job, ...current]);
       setActiveJobId(job.jobId);
       setActivePage('stage1');
@@ -1618,6 +1978,7 @@ export default function App() {
         {activePage === 'sourceVideos' && (
           <SourceVideosPage
             assets={sourceVideos}
+            conversionJobs={conversionJobs}
             selectedAsset={selectedAsset}
             onAssetSelect={setSelectedAssetId}
             onAssetUpdated={(asset) => {
@@ -1625,10 +1986,49 @@ export default function App() {
               setSelectedAssetId(asset.id);
             }}
             onOpenStage1={() => setActivePage('stage1')}
+            onOpenConversion={handleOpenConversion}
+            onOpenConversionQueue={() => setActivePage('conversionQueue')}
+            onConversionsCreated={(createdJobs) => {
+              setConversionJobs((current) => [...createdJobs, ...current]);
+              if (createdJobs[0]) {
+                setActiveConversionId(createdJobs[0].id);
+              }
+            }}
           />
         )}
-        {activePage === 'conversionQueue' && <PlaceholderPage title="转换队列" kind="转换批次 / 单个转换任务" />}
-        {activePage === 'motionAssets' && <PlaceholderPage title="动作资产库" kind="已转换的数字人动作资产" />}
+        {activePage === 'conversionQueue' && (
+          <ConversionQueuePage
+            activeJob={activeConversion}
+            assets={sourceVideos}
+            capabilities={conversionCapabilities}
+            jobs={conversionJobs}
+            selectedSourceId={conversionSourceId || selectedAsset?.id || ''}
+            onJobCreated={(job) => {
+              setConversionJobs((current) => [job, ...current]);
+              setActiveConversionId(job.id);
+            }}
+            onJobSelect={setActiveConversionId}
+            onSourceSelect={(assetId) => {
+              setConversionSourceId(assetId);
+              setSelectedAssetId(assetId);
+            }}
+          />
+        )}
+        {activePage === 'motionAssets' && (
+          <MotionAssetsPage
+            assets={motionAssets}
+            selectedAsset={selectedMotionAsset}
+            onAssetImported={(asset) => {
+              setMotionAssets((current) => [asset, ...current]);
+              setSelectedMotionAssetId(asset.id);
+            }}
+            onAssetSelect={setSelectedMotionAssetId}
+            onOpenConversion={(conversionId) => {
+              setActiveConversionId(conversionId);
+              setActivePage('conversionQueue');
+            }}
+          />
+        )}
         {activePage === 'motionRules' && <PlaceholderPage title="动作规则库" kind="智能自动挑动作的规则" />}
         {activePage === 'settings' && providerSettings && (
           <SettingsPage
@@ -1747,27 +2147,7 @@ function StageOnePage(props: {
           {props.activeJob ? <JobDetail job={props.activeJob} /> : <p className="empty-state">还没有任务。请先上传图片并生成视频。</p>}
         </div>
 
-        <div className="panel">
-          <div className="panel-title">
-            <div>
-              <h2>历史任务</h2>
-              <p>生成成功后会自动登记为源视频素材。</p>
-            </div>
-          </div>
-          <div className="job-list">
-            {props.jobs.map((job) => (
-              <button
-                key={job.jobId}
-                className={job.jobId === props.activeJob?.jobId ? 'job-item active' : 'job-item'}
-                onClick={() => props.onJobSelect(job.jobId)}
-                type="button"
-              >
-                <strong>{displayName(job.input.action || job.jobId)}</strong>
-                <span>{statusLabels[job.status]}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <JobHistoryPanel jobs={props.jobs} activeJobId={props.activeJob?.jobId} onJobSelect={props.onJobSelect} />
       </section>
     </section>
   );
@@ -1798,10 +2178,13 @@ function ImageToVideoPanel(props: {
   const selectedModel = getSelectedModel(selectedProvider, selectedModelValue);
   const selectedResolution = normalizeResolutionForModel(props.form.resolution, selectedModel);
   const estimatedCost = getResolutionCost(selectedModel, selectedResolution);
+  const ratioOptions = selectedProvider === 'jimeng' ? ['跟随输入图片'] : ['16:9', '9:16', '1:1', '4:3', '3:4'];
+  const selectedAspectRatio = ratioOptions.includes(props.form.aspectRatio || '') ? props.form.aspectRatio! : ratioOptions[0];
 
   function syncModelSettings(provider: VideoProviderId, model: VideoModelOption, resolution: string = model.defaultResolution, duration = model.duration.default) {
     const safeResolution = normalizeResolutionForModel(resolution, model);
     const safeDuration = clampDuration(duration, model);
+    const providerRatioOptions = provider === 'jimeng' ? ['跟随输入图片'] : ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
     if (provider === 'jimeng') {
       props.onProviderSettingsChange({
@@ -1831,8 +2214,15 @@ function ImageToVideoPanel(props: {
     }
 
     props.updateForm('provider', provider);
+    props.updateForm('modelName', model.value);
     props.updateForm('resolution', safeResolution);
     props.updateForm('duration', safeDuration);
+    props.updateForm('estimatedCost', getResolutionCost(model, safeResolution));
+    if (provider === 'jimeng') {
+      props.updateForm('aspectRatio', '跟随输入图片');
+    } else if (!providerRatioOptions.includes(props.form.aspectRatio || '')) {
+      props.updateForm('aspectRatio', provider === 'libtv' ? props.providerSettings.libtv.ratio : '16:9');
+    }
   }
 
   function updateProvider(provider: VideoProviderId) {
@@ -1883,6 +2273,7 @@ function ImageToVideoPanel(props: {
   function updateResolution(resolution: string) {
     const safeResolution = normalizeResolutionForModel(resolution, selectedModel);
     props.updateForm('resolution', safeResolution);
+    props.updateForm('estimatedCost', getResolutionCost(selectedModel, safeResolution));
     if (selectedProvider === 'jimeng') {
       props.onProviderSettingsChange({
         ...props.providerSettings,
@@ -1897,13 +2288,22 @@ function ImageToVideoPanel(props: {
     }
   }
 
-  function applyPromptTemplate(templateKey: PromptTemplateKey) {
-    const template = promptTemplates[templateKey];
-    props.updateForm('prompt', template.prompt);
-    props.updateForm('negativePrompt', template.negativePrompt);
-    props.updateForm('action', template.action);
-    props.updateForm('expression', template.expression);
-    props.updateForm('outputMode', template.outputMode);
+  function updateAspectRatio(aspectRatio: string) {
+    props.updateForm('aspectRatio', aspectRatio);
+    if (selectedProvider === 'libtv') {
+      props.onProviderSettingsChange({
+        ...props.providerSettings,
+        libtv: { ...props.providerSettings.libtv, ratio: aspectRatio }
+      });
+    }
+  }
+
+  function applyPromptPreset(preset: VideoPromptPreset) {
+    props.updateForm('prompt', preset.prompt.replace('约 4 秒', `约 ${props.form.duration} 秒`));
+    props.updateForm('negativePrompt', preset.negativePrompt);
+    props.updateForm('action', preset.action);
+    props.updateForm('expression', preset.expression);
+    props.updateForm('outputMode', preset.outputMode);
   }
 
   return (
@@ -1922,11 +2322,22 @@ function ImageToVideoPanel(props: {
         <span>4 生成并自动入库</span>
       </div>
 
-      <label className="upload-zone">
-        {props.imagePreview ? <img src={props.imagePreview} alt="上传预览" /> : <span>点击上传参考图片</span>}
-        <input type="file" accept="image/*" onChange={(event) => props.onImageChange(event.target.files?.[0] ?? null)} />
-      </label>
+      <details className="fold-panel stage-form-section stage-upload-section" open>
+        <summary><span>上传人物参考图</span><small>自动完整适配，可缩放拖动</small></summary>
+        <div className="nested-content">
+          <div className={props.imagePreview ? 'upload-zone has-image' : 'upload-zone'}>
+            {props.imagePreview ? <ZoomableImagePreview src={props.imagePreview} alt="上传预览" /> : <span>请选择一张参考图片</span>}
+            <label className="upload-image-button">
+              {props.imagePreview ? '更换图片' : '选择图片'}
+              <input type="file" accept="image/*" onChange={(event) => props.onImageChange(event.target.files?.[0] ?? null)} />
+            </label>
+          </div>
+        </div>
+      </details>
 
+      <details className="fold-panel stage-form-section stage-model-section" open>
+        <summary><span>生成平台、模型与视频尺寸</span><small>{selectedModel.label} · {selectedAspectRatio} · {selectedResolution}</small></summary>
+        <div className="nested-content">
       <div className="two-col">
         <label>
           生成平台
@@ -1957,11 +2368,16 @@ function ImageToVideoPanel(props: {
         </div>
         <div>
           <span>本次输出</span>
-          <strong>{props.form.duration} 秒 · {getResolutionLabel(selectedResolution)}</strong>
+          <strong>{props.form.duration} 秒 · {selectedAspectRatio} · {getResolutionLabel(selectedResolution)}</strong>
         </div>
       </div>
       <p className="hint-text">{selectedModel.note}</p>
+        </div>
+      </details>
 
+      <details className="fold-panel stage-form-section stage-motion-section" open>
+        <summary><span>动作、情绪与时长</span><small>{outputModeLabels[props.form.outputMode]} · {props.form.duration} 秒</small></summary>
+        <div className="nested-content">
       <div className="field-block">
         <span className="field-title">驱动范围</span>
         <p>先决定这段视频主要服务于面部、身体，还是两者一起驱动。</p>
@@ -2010,29 +2426,32 @@ function ImageToVideoPanel(props: {
             ))}
           </select>
         </label>
+        <label>
+          视频尺寸比例
+          <select value={selectedAspectRatio} onChange={(event) => updateAspectRatio(event.target.value)} disabled={selectedProvider === 'jimeng'}>
+            {ratioOptions.map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}
+          </select>
+          {selectedProvider === 'jimeng' && <small className="field-help">即梦会根据输入图片自动确定视频比例。</small>}
+        </label>
       </div>
-
-      <div className="prompt-toolbox">
-        <div>
-          <span className="field-title">提示词模板</span>
-          <p>先套模板，再按你的需求改细节；这样别人拿到页面也知道从哪里开始。</p>
         </div>
-        <div className="chip-row">
-          {(Object.entries(promptTemplates) as Array<[PromptTemplateKey, (typeof promptTemplates)[PromptTemplateKey]]>).map(([key, template]) => (
-            <button key={key} type="button" onClick={() => applyPromptTemplate(key)}>{template.label}</button>
-          ))}
-          <button type="button" className="assist-chip" onClick={() => props.updateForm('prompt', buildOptimizedPrompt(props.form))}>
-            优化当前提示词
-          </button>
+      </details>
+
+      <details className="fold-panel stage-form-section stage-prompt-section" open>
+        <summary><span>提示词预设与画面要求</span><small>200 条分类预设 · 支持爱心常用</small></summary>
+        <div className="nested-content">
+          <PromptPresetLibrary onApply={applyPromptPreset} />
+          <div className="button-row prompt-optimize-row">
+            <button type="button" className="assist-chip" onClick={() => props.updateForm('prompt', buildOptimizedPrompt(props.form))}>优化当前提示词</button>
+          </div>
+          <label>
+            画面要求（提示词）
+            <textarea value={props.form.prompt} onChange={(event) => props.updateForm('prompt', event.target.value)} rows={6} />
+          </label>
         </div>
-      </div>
+      </details>
 
-      <label>
-        画面要求（提示词）
-        <textarea value={props.form.prompt} onChange={(event) => props.updateForm('prompt', event.target.value)} rows={5} />
-      </label>
-
-      <details className="fold-panel">
+      <details className="fold-panel stage-form-section stage-advanced-section">
         <summary>
           <span>高级画面控制</span>
           <small>默认可以先不改</small>
@@ -2057,10 +2476,16 @@ function ImageToVideoPanel(props: {
         </div>
       </details>
 
-      {props.error && <p className="error-text">{props.error}</p>}
-      <button className="primary-button" disabled={props.isSubmitting} type="submit">
-        {props.isSubmitting ? '提交中...' : '生成视频并入库'}
-      </button>
+      <details className="fold-panel stage-form-section stage-submit-section" open>
+        <summary><span>确认并开始生成</span><small>{estimatedCost}</small></summary>
+        <div className="nested-content">
+          <p className="generation-summary">将使用 {selectedModel.label} 生成 {props.form.duration} 秒、{selectedAspectRatio}、{getResolutionLabel(selectedResolution)} 的视频。</p>
+          {props.error && <p className="error-text">{props.error}</p>}
+          <button className="primary-button" disabled={props.isSubmitting} type="submit">
+            {props.isSubmitting ? '提交中...' : '生成视频并入库'}
+          </button>
+        </div>
+      </details>
     </form>
   );
 }
@@ -2619,34 +3044,37 @@ function ReferenceImagesPage({
         {filteredAssets.length ? (
           <div className="asset-grid reference-grid">
             {filteredAssets.map((asset) => (
-              <button
+              <article
                 className={selectedAsset?.id === asset.id ? 'asset-card reference-card active' : 'asset-card reference-card'}
                 key={asset.id}
-                onClick={() => onAssetSelect(asset.id)}
-                type="button"
               >
-                <span className="asset-thumb reference-thumb">
-                  <img src={absoluteMediaUrl(asset.imageUrl)} alt={asset.name} />
-                  <span className="asset-duration">{referenceShotTypeLabels[asset.shotType]}</span>
-                </span>
-                <span className="asset-card-body">
-                  <strong>{asset.name}</strong>
-                  <small className="asset-meta-line">
-                    <span>{asset.ageGroup}</span>
-                    <span>{asset.ethnicity}</span>
-                    <span>{asset.gender}</span>
-                  </small>
-                  <span className="tag-list">
-                    {[asset.skinTone, asset.hairStyle, ...asset.tags].filter(Boolean).slice(0, 4).map((tag) => (
-                      <em key={tag}>{tag}</em>
-                    ))}
+                <button className="reference-card-select" onClick={() => onAssetSelect(asset.id)} type="button">
+                  <span className="asset-thumb reference-thumb">
+                    <img src={absoluteMediaUrl(asset.imageUrl)} alt={asset.name} />
+                    <span className="asset-duration">{referenceShotTypeLabels[asset.shotType]}</span>
                   </span>
-                  <span className="asset-card-footer">
-                    <span>{referenceSourceTypeLabels[asset.sourceType]}</span>
-                    <span>{referenceStatusLabels[asset.status]}</span>
+                  <span className="asset-card-body">
+                    <strong>{asset.name}</strong>
+                    <small className="asset-meta-line">
+                      <span>{asset.ageGroup}</span>
+                      <span>{asset.ethnicity}</span>
+                      <span>{asset.gender}</span>
+                    </small>
+                    <span className="tag-list">
+                      {[asset.skinTone, asset.hairStyle, ...asset.tags].filter(Boolean).slice(0, 4).map((tag) => (
+                        <em key={tag}>{tag}</em>
+                      ))}
+                    </span>
+                    <span className="asset-card-footer">
+                      <span>{referenceSourceTypeLabels[asset.sourceType]}</span>
+                      <span>{referenceStatusLabels[asset.status]}</span>
+                    </span>
                   </span>
-                </span>
-              </button>
+                </button>
+                <button className="reference-next-button" type="button" onClick={() => onUseForVideo(asset)}>
+                  进入第一阶段
+                </button>
+              </article>
             ))}
           </div>
         ) : (
@@ -3251,21 +3679,32 @@ function ReferenceImageInspector({
 
 function SourceVideosPage({
   assets,
+  conversionJobs,
   selectedAsset,
   onAssetSelect,
   onAssetUpdated,
+  onConversionsCreated,
+  onOpenConversion,
+  onOpenConversionQueue,
   onOpenStage1
 }: {
   assets: SourceVideoAsset[];
+  conversionJobs: ConversionJob[];
   selectedAsset?: SourceVideoAsset;
   onAssetSelect: (assetId: string) => void;
   onAssetUpdated: (asset: SourceVideoAsset) => void;
+  onConversionsCreated: (jobs: ConversionJob[]) => void;
+  onOpenConversion: (asset: SourceVideoAsset) => void;
+  onOpenConversionQueue: () => void;
   onOpenStage1: () => void;
 }) {
   const [activeFilter, setActiveFilter] = useState<SourceFilterKey>('all');
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceVideoSourceType | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<SourceVideoStatus | 'all'>('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchMessage, setBatchMessage] = useState('');
+  const [isQueueing, setIsQueueing] = useState(false);
 
   const filteredAssets = useMemo(
     () =>
@@ -3277,6 +3716,19 @@ function SourceVideosPage({
     [activeFilter, assets, search, sourceFilter, statusFilter]
   );
 
+  const activeConversionSourceIds = useMemo(
+    () => new Set(
+      conversionJobs
+        .filter((job) => ['queued', 'preparing', 'running_ue'].includes(job.status))
+        .map((job) => job.sourceVideoId)
+    ),
+    [conversionJobs]
+  );
+  const selectedAssets = assets.filter((asset) => selectedIds.includes(asset.id));
+  const selectableFilteredAssets = filteredAssets.filter((asset) => !activeConversionSourceIds.has(asset.id));
+  const allFilteredSelected = selectableFilteredAssets.length > 0
+    && selectableFilteredAssets.every((asset) => selectedIds.includes(asset.id));
+
   function playPreview(event: React.MouseEvent<HTMLButtonElement>) {
     const video = event.currentTarget.querySelector('video');
     void video?.play().catch(() => undefined);
@@ -3287,6 +3739,52 @@ function SourceVideosPage({
     if (video) {
       video.pause();
       video.currentTime = 0;
+    }
+  }
+
+  function toggleSelected(assetId: string) {
+    setSelectedIds((current) => current.includes(assetId)
+      ? current.filter((id) => id !== assetId)
+      : [...current, assetId]);
+  }
+
+  function toggleAllFiltered() {
+    const filteredIds = selectableFilteredAssets.map((asset) => asset.id);
+    setSelectedIds((current) => allFilteredSelected
+      ? current.filter((id) => !filteredIds.includes(id))
+      : Array.from(new Set([...current, ...filteredIds])));
+  }
+
+  async function addToConversionQueue(queueAssets: SourceVideoAsset[]) {
+    const pendingAssets = queueAssets.filter((asset) => !activeConversionSourceIds.has(asset.id));
+    if (!pendingAssets.length) {
+      setBatchMessage('所选视频已经在转换队列中。');
+      return;
+    }
+
+    setIsQueueing(true);
+    setBatchMessage('');
+    const createdJobs: ConversionJob[] = [];
+    try {
+      for (const asset of pendingAssets) {
+        const job = await createConversion({
+          sourceVideoId: asset.id,
+          mode: conversionModeFromAsset(asset),
+          bodyHeight: 170,
+          enableFootLocking: true
+        });
+        createdJobs.push(job);
+      }
+      onConversionsCreated(createdJobs);
+      setSelectedIds((current) => current.filter((id) => !pendingAssets.some((asset) => asset.id === id)));
+      setBatchMessage(`已将 ${createdJobs.length} 条视频加入骨骼转换队列，任务会逐个执行。`);
+    } catch (error) {
+      if (createdJobs.length) {
+        onConversionsCreated(createdJobs);
+      }
+      setBatchMessage(`已加入 ${createdJobs.length} 条，后续任务创建失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setIsQueueing(false);
     }
   }
 
@@ -3333,60 +3831,119 @@ function SourceVideosPage({
           </select>
         </div>
 
+        <div className="batch-conversion-bar">
+          <label>
+            <input
+              checked={allFilteredSelected}
+              disabled={!selectableFilteredAssets.length || isQueueing}
+              onChange={toggleAllFiltered}
+              type="checkbox"
+            />
+            <span>全选当前结果</span>
+          </label>
+          <strong>已选择 {selectedAssets.length} 条</strong>
+          <button
+            className="primary-button compact"
+            disabled={!selectedAssets.length || isQueueing}
+            onClick={() => void addToConversionQueue(selectedAssets)}
+            type="button"
+          >
+            {isQueueing ? '正在加入' : '批量加入骨骼转换'}
+          </button>
+          <button className="ghost-button" disabled={!selectedAssets.length || isQueueing} onClick={() => setSelectedIds([])} type="button">
+            清除选择
+          </button>
+          <button className="ghost-button" onClick={onOpenConversionQueue} type="button">
+            查看转换队列
+          </button>
+        </div>
+        {batchMessage && <p className="notice-text batch-notice">{batchMessage}</p>}
+
         {filteredAssets.length ? (
           <div className="asset-grid">
-            {filteredAssets.map((asset) => (
-              <button
-                className={selectedAsset?.id === asset.id ? 'asset-card active' : 'asset-card'}
-                key={asset.id}
-                onClick={() => onAssetSelect(asset.id)}
-                onMouseEnter={playPreview}
-                onMouseLeave={pausePreview}
-                type="button"
-              >
-                <span className="asset-thumb">
-                  <video
-                    src={absoluteMediaUrl(asset.videoUrl)}
-                    muted
-                    loop
-                    playsInline
-                    preload="metadata"
-                  />
-                  <span className="asset-duration">{formatDuration(asset.metadata?.duration)}</span>
-                </span>
-                <span className="asset-card-body">
-                  <strong>{displayName(asset.name)}</strong>
-                  <small className="asset-meta-line">
-                    <span>{getActionCategoryLabel(asset.actionCategory)}</span>
-                    <span className="emotion-badge compact" style={{ ['--emotion-color' as string]: asset.emotionColor ?? getEmotionColor(asset.emotion ? displayTag(asset.emotion) : '中性') }}>
-                      {asset.emotion ? displayTag(asset.emotion) : '未填情绪'}
+            {filteredAssets.map((asset) => {
+              const hasActiveConversion = activeConversionSourceIds.has(asset.id);
+              const isSelected = selectedIds.includes(asset.id);
+              return (
+                <article className={selectedAsset?.id === asset.id ? 'asset-card active' : 'asset-card'} key={asset.id}>
+                  <button
+                    className="asset-card-select"
+                    onClick={() => onAssetSelect(asset.id)}
+                    onMouseEnter={playPreview}
+                    onMouseLeave={pausePreview}
+                    type="button"
+                  >
+                    <span className="asset-thumb">
+                      <video
+                        src={absoluteMediaUrl(asset.videoUrl)}
+                        muted
+                        loop
+                        playsInline
+                        preload="metadata"
+                      />
+                      <span className="asset-duration">{formatDuration(asset.metadata?.duration)}</span>
                     </span>
-                    <span>{intensityLabels[asset.intensity]}</span>
-                  </small>
-                  <span className="tag-list">
-                    {(asset.tags.length ? asset.tags : [sourceTypeLabels[asset.sourceType]]).slice(0, 4).map((tag) => (
-                      <em key={tag}>{displayTag(tag)}</em>
-                    ))}
-                  </span>
-                  <span className="asset-card-footer">
-                    <span>{getProviderLabel(asset.provider)}</span>
-                    <span>{sourceStatusLabels[asset.status]}</span>
-                  </span>
-                </span>
-              </button>
-            ))}
+                    <span className="asset-card-body">
+                      <strong>{displayName(asset.name)}</strong>
+                      <small className="asset-meta-line">
+                        <span>{getActionCategoryLabel(asset.actionCategory)}</span>
+                        <span className="emotion-badge compact" style={{ ['--emotion-color' as string]: asset.emotionColor ?? getEmotionColor(asset.emotion ? displayTag(asset.emotion) : '中性') }}>
+                          {asset.emotion ? displayTag(asset.emotion) : '未填情绪'}
+                        </span>
+                        <span>{intensityLabels[asset.intensity]}</span>
+                      </small>
+                      <span className="tag-list">
+                        {(asset.tags.length ? asset.tags : [sourceTypeLabels[asset.sourceType]]).slice(0, 4).map((tag) => (
+                          <em key={tag}>{displayTag(tag)}</em>
+                        ))}
+                      </span>
+                      <span className="asset-card-footer">
+                        <span>{getProviderLabel(asset.provider)}</span>
+                        <span>{sourceStatusLabels[asset.status]}</span>
+                      </span>
+                    </span>
+                  </button>
+                  <div className="asset-card-actions">
+                    <label>
+                      <input
+                        checked={isSelected}
+                        disabled={hasActiveConversion || isQueueing}
+                        onChange={() => toggleSelected(asset.id)}
+                        type="checkbox"
+                      />
+                      <span>{hasActiveConversion ? '已在队列' : '选择'}</span>
+                    </label>
+                    <button
+                      disabled={hasActiveConversion || isQueueing}
+                      onClick={() => void addToConversionQueue([asset])}
+                      type="button"
+                    >
+                      {hasActiveConversion ? '正在转换' : '加入骨骼转换'}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         ) : (
           <div className="empty-table">还没有符合条件的源视频素材。可以去“第一阶段视频驱动”生成或上传一个视频。</div>
         )}
       </div>
 
-      <AssetInspector asset={selectedAsset} onAssetUpdated={onAssetUpdated} />
+      <AssetInspector asset={selectedAsset} onAssetUpdated={onAssetUpdated} onOpenConversion={onOpenConversion} />
     </section>
   );
 }
 
-function AssetInspector({ asset, onAssetUpdated }: { asset?: SourceVideoAsset; onAssetUpdated: (asset: SourceVideoAsset) => void }) {
+function AssetInspector({
+  asset,
+  onAssetUpdated,
+  onOpenConversion
+}: {
+  asset?: SourceVideoAsset;
+  onAssetUpdated: (asset: SourceVideoAsset) => void;
+  onOpenConversion: (asset: SourceVideoAsset) => void;
+}) {
   const [metadata, setMetadata] = useState<MetadataFormState>(initialMetadata);
   const [message, setMessage] = useState('');
 
@@ -3459,6 +4016,9 @@ function AssetInspector({ asset, onAssetUpdated }: { asset?: SourceVideoAsset; o
         <button className="primary-button compact" type="button" onClick={() => void handleSave()}>
           保存打标
         </button>
+        <button className="next-stage-button" type="button" onClick={() => onOpenConversion(currentAsset)}>
+          进入下一阶段
+        </button>
         <button className="ghost-button" type="button" onClick={() => void handleOpenFolder()}>
           在资源管理器中显示
         </button>
@@ -3475,6 +4035,772 @@ function AssetInspector({ asset, onAssetUpdated }: { asset?: SourceVideoAsset; o
         {currentAsset.prompt && <div className="prompt-box">提示词：{currentAsset.prompt}</div>}
       </details>
       {message && <p className="notice-text">{message}</p>}
+    </section>
+  );
+}
+
+function conversionModeFromAsset(asset?: SourceVideoAsset): ConversionMode {
+  if (!asset) {
+    return 'face';
+  }
+  if (asset.actionCategory === 'body') {
+    return 'body';
+  }
+  if (asset.actionCategory === 'face_body') {
+    return 'face_and_body';
+  }
+  return 'face';
+}
+
+function ConversionQueuePage({
+  activeJob,
+  assets,
+  capabilities,
+  jobs,
+  selectedSourceId,
+  onJobCreated,
+  onJobSelect,
+  onSourceSelect
+}: {
+  activeJob?: ConversionJob;
+  assets: SourceVideoAsset[];
+  capabilities: ConversionCapabilitiesResponse | null;
+  jobs: ConversionJob[];
+  selectedSourceId: string;
+  onJobCreated: (job: ConversionJob) => void;
+  onJobSelect: (jobId: string) => void;
+  onSourceSelect: (assetId: string) => void;
+}) {
+  const selectedSource = assets.find((asset) => asset.id === selectedSourceId) ?? assets[0];
+  const [form, setForm] = useState<CreateConversionRequest>({
+    sourceVideoId: selectedSourceId,
+    mode: conversionModeFromAsset(selectedSource),
+    bodyHeight: 170,
+    enableFootLocking: true
+  });
+  const [message, setMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!selectedSource) {
+      return;
+    }
+    setForm((current) => ({
+      ...current,
+      sourceVideoId: selectedSource.id,
+      mode: conversionModeFromAsset(selectedSource)
+    }));
+  }, [selectedSource?.id]);
+
+  useEffect(() => {
+    if (!capabilities) {
+      return;
+    }
+    setForm((current) => ({
+      ...current,
+      ueEditorPath: current.ueEditorPath || capabilities.defaults.ueEditorPath,
+      ueProjectPath: current.ueProjectPath || capabilities.defaults.ueProjectPath,
+      targetFolder: current.targetFolder || capabilities.defaults.targetFolder,
+      faceSkeletonPath: current.faceSkeletonPath || capabilities.defaults.faceSkeletonPath,
+      bodySkeletalMeshPath: current.bodySkeletalMeshPath || capabilities.defaults.bodySkeletalMeshPath
+    }));
+  }, [capabilities]);
+
+  async function handleCreate() {
+    if (!form.sourceVideoId) {
+      setMessage('请先选择一条源视频素材。');
+      return;
+    }
+    setSubmitting(true);
+    setMessage('');
+    try {
+      const job = await createConversion(form);
+      onJobCreated(job);
+      setMessage('转换任务已创建，任务会按顺序执行。');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRetry(jobId: string) {
+    setSubmitting(true);
+    setMessage('');
+    try {
+      const job = await retryConversion(jobId);
+      onJobCreated(job);
+      setMessage('已创建新的重试任务。');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const bodyCapability = capabilities?.capabilities.find((item) => item.key === 'body');
+  const outputRows = activeJob
+    ? [
+        { label: 'MetaHuman 解算记录', value: activeJob.outputs.performanceAssetPath },
+        { label: '面部骨骼动画序列', value: activeJob.outputs.faceAnimationAssetPath },
+        { label: '身体骨骼网格资产', value: activeJob.outputs.bodySkeletalMeshAssetPath },
+        { label: '身体骨骼结构资产', value: activeJob.outputs.bodySkeletonAssetPath },
+        { label: '身体骨骼动画序列', value: activeJob.outputs.bodyAnimationAssetPath },
+        { label: '面部 FBX 交换文件', value: activeJob.outputs.faceFbxPath },
+        { label: '身体 FBX 交换文件', value: activeJob.outputs.bodyFbxPath }
+      ].filter((item): item is { label: string; value: string } => Boolean(item.value))
+    : [];
+
+  return (
+    <section className="conversion-page">
+      <section className="panel conversion-builder">
+        <div className="panel-title conversion-title">
+          <div>
+            <h2>UE 5.8 骨骼动画转换</h2>
+            <p>把源视频交给 MetaHuman 动作分析，生成 UE 内可直接使用的骨骼动画和 FBX 交换文件。</p>
+          </div>
+          <span className="conversion-count">{jobs.length} 个任务</span>
+        </div>
+
+        <div className="capability-strip">
+          {capabilities?.capabilities.map((capability) => (
+            <div className={capability.available ? 'capability-item available' : 'capability-item pending'} key={capability.key}>
+              <span className="stage-dot" />
+              <div>
+                <strong>{capability.label}</strong>
+                <small>{capability.detail}</small>
+              </div>
+            </div>
+          )) ?? <p className="empty-state">正在读取 UE 5.8 环境。</p>}
+        </div>
+
+        <details className="fold-panel conversion-fold" open>
+          <summary>
+            <span>创建转换任务</span>
+            <small>选择视频、转换范围和身体参数</small>
+          </summary>
+          <div className="conversion-create-grid">
+            <div className="conversion-source-preview">
+              {selectedSource ? (
+                <video className="asset-video" src={absoluteMediaUrl(selectedSource.videoUrl)} controls preload="metadata" />
+              ) : (
+                <div className="empty-table">素材库中还没有可以转换的视频。</div>
+              )}
+              <label>
+                <span>源视频素材</span>
+                <select
+                  value={form.sourceVideoId}
+                  onChange={(event) => onSourceSelect(event.target.value)}
+                >
+                  {assets.map((asset) => (
+                    <option key={asset.id} value={asset.id}>{displayName(asset.name)} · {getActionCategoryLabel(asset.actionCategory)}</option>
+                  ))}
+                </select>
+                <small>从素材详情进入时会自动选中当前视频。</small>
+              </label>
+            </div>
+
+            <div className="conversion-controls">
+              <fieldset>
+                <legend>转换范围</legend>
+                <div className="mode-group conversion-modes">
+                  {(Object.entries(conversionModeLabels) as Array<[ConversionMode, string]>).map(([value, label]) => (
+                    <button
+                      className={form.mode === value ? 'active' : ''}
+                      key={value}
+                      type="button"
+                      onClick={() => setForm((current) => ({ ...current, mode: value }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <small>面部与身体是两套解算结果；选择“面部 + 身体”会分别导出两份骨骼动画。</small>
+              </fieldset>
+
+              {form.mode !== 'face' && (
+                <div className="body-settings">
+                  <label>
+                    <span>人物身高（厘米）</span>
+                    <input
+                      max={220}
+                      min={120}
+                      type="number"
+                      value={form.bodyHeight ?? 170}
+                      onChange={(event) => setForm((current) => ({ ...current, bodyHeight: Number(event.target.value) }))}
+                    />
+                    <small>用于帮助身体跟踪器判断人体比例。</small>
+                  </label>
+                  <label className="check-row compact-check">
+                    <input
+                      checked={form.enableFootLocking !== false}
+                      onChange={(event) => setForm((current) => ({ ...current, enableFootLocking: event.target.checked }))}
+                      type="checkbox"
+                    />
+                    <span>减少脚底滑动</span>
+                  </label>
+                  {bodyCapability && !bodyCapability.available && (
+                    <p className="warning-text">
+                      {bodyCapability.detail}
+                      <a href="https://www.fab.com/listings/4095b8e0-3eff-44f1-acb4-cb40b99228b9" rel="noreferrer" target="_blank">查看并安装官方身体动作捕捉插件</a>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="conversion-action-row">
+                <button className="primary-button" disabled={submitting || !selectedSource} onClick={() => void handleCreate()} type="button">
+                  {submitting ? '正在创建任务' : '开始转换骨骼动画'}
+                </button>
+                <small>转换会占用显卡和处理器，任务会逐个执行。</small>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details className="fold-panel conversion-fold">
+          <summary>
+            <span>UE 5.8 高级路径</span>
+            <small>环境已经配置好时可以折叠</small>
+          </summary>
+          <div className="conversion-path-grid">
+            <label>
+              <span>UE 5.8 命令行程序</span>
+              <input value={form.ueEditorPath ?? ''} onChange={(event) => setForm((current) => ({ ...current, ueEditorPath: event.target.value }))} />
+            </label>
+            <label>
+              <span>专用 MetaHuman 转换工程</span>
+              <input value={form.ueProjectPath ?? ''} onChange={(event) => setForm((current) => ({ ...current, ueProjectPath: event.target.value }))} />
+              <small>必须是绑定 UE 5.8 的工程，不会升级原来的 5.7 工程。</small>
+            </label>
+            <label>
+              <span>UE 资产保存目录</span>
+              <input value={form.targetFolder ?? ''} onChange={(event) => setForm((current) => ({ ...current, targetFolder: event.target.value }))} />
+            </label>
+            <label>
+              <span>MetaHuman 面部骨骼路径</span>
+              <input value={form.faceSkeletonPath ?? ''} onChange={(event) => setForm((current) => ({ ...current, faceSkeletonPath: event.target.value }))} />
+            </label>
+            <label>
+              <span>身体目标骨骼网格路径（可选）</span>
+              <input value={form.bodySkeletalMeshPath ?? ''} onChange={(event) => setForm((current) => ({ ...current, bodySkeletalMeshPath: event.target.value }))} />
+              <small>留空时按视频中人物比例创建身体骨骼动画。</small>
+            </label>
+          </div>
+        </details>
+        {message && <p className="notice-text">{message}</p>}
+      </section>
+
+      <section className="conversion-workspace">
+        <div className="panel conversion-list-panel">
+          <div className="panel-title compact-title">
+            <div>
+              <h2>转换任务队列</h2>
+              <p>任务按创建顺序逐个使用 UE 5.8。</p>
+            </div>
+          </div>
+          <div className="conversion-list">
+            {jobs.map((job) => (
+              <button className={activeJob?.id === job.id ? `conversion-list-item active ${job.status}` : `conversion-list-item ${job.status}`} key={job.id} onClick={() => onJobSelect(job.id)} type="button">
+                <span className="stage-dot" />
+                <span>
+                  <strong>{displayName(job.sourceVideoName)}</strong>
+                  <small>{conversionModeLabels[job.mode]} · {new Date(job.createdAt).toLocaleString()}</small>
+                  {job.status === 'failed' && job.error && <small className="conversion-list-error">失败原因：{job.error}</small>}
+                  <span className="mini-progress"><i style={{ width: `${job.progress}%` }} /></span>
+                </span>
+                <em>{conversionStatusLabels[job.status]}</em>
+              </button>
+            ))}
+            {!jobs.length && <div className="empty-table">还没有转换任务。</div>}
+          </div>
+        </div>
+
+        <div className="panel conversion-detail-panel">
+          {activeJob ? (
+            <>
+              <div className="panel-title compact-title">
+                <div>
+                  <h2>任务详情</h2>
+                  <p>{displayName(activeJob.sourceVideoName)} · {conversionModeLabels[activeJob.mode]}</p>
+                </div>
+                <span className={`conversion-status ${activeJob.status}`}>{conversionStatusLabels[activeJob.status]}</span>
+              </div>
+
+              <div className="conversion-progress-block">
+                <div><strong>{activeJob.progress}%</strong><span>{conversionStatusLabels[activeJob.status]}</span></div>
+                <span className="conversion-progress"><i style={{ width: `${activeJob.progress}%` }} /></span>
+              </div>
+
+              <div className="conversion-steps">
+                {activeJob.steps.map((step, index) => (
+                  <div className={`conversion-step ${step.status}`} key={step.key}>
+                    <span>{index + 1}</span>
+                    <div>
+                      <strong>{step.title}</strong>
+                      <small>{step.description}</small>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {activeJob.error && <p className="error-text">{activeJob.error}</p>}
+
+              {outputRows.length > 0 && (
+                <details className="fold-panel conversion-fold output-fold" open>
+                  <summary>
+                    <span>已生成的骨骼动画资产</span>
+                    <small>已核验 UE 资产路径和本地 FBX 文件</small>
+                  </summary>
+                  <div className="conversion-outputs">
+                    {outputRows.map((item) => (
+                      <div key={item.label}>
+                        <strong>{item.label}</strong>
+                        <span>{item.value}</span>
+                      </div>
+                    ))}
+                    <button className="ghost-button" type="button" onClick={() => void openConversionOutput(activeJob.id)}>在资源管理器中显示结果</button>
+                  </div>
+                </details>
+              )}
+
+              <details className="fold-panel conversion-fold">
+                <summary>
+                  <span>任务日志</span>
+                  <small>{activeJob.logs.length} 条记录</small>
+                </summary>
+                <div className="conversion-logs">
+                  {activeJob.logs.map((line, index) => <p key={`${index}-${line}`}>{line}</p>)}
+                </div>
+              </details>
+
+              {activeJob.status === 'failed' && (
+                <button className="primary-button compact" disabled={submitting} onClick={() => void handleRetry(activeJob.id)} type="button">重新转换</button>
+              )}
+            </>
+          ) : (
+            <p className="empty-state">选择一个任务查看转换进度和输出资产。</p>
+          )}
+        </div>
+      </section>
+    </section>
+  );
+}
+
+function formatMotionAssetSize(bytes: number) {
+  if (!bytes) {
+    return '大小未知';
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function MotionAssetsPage({
+  assets,
+  selectedAsset,
+  onAssetImported,
+  onAssetSelect,
+  onOpenConversion
+}: {
+  assets: MotionAsset[];
+  selectedAsset?: MotionAsset;
+  onAssetImported: (asset: MotionAsset) => void;
+  onAssetSelect: (assetId: string) => void;
+  onOpenConversion: (conversionId: string) => void;
+}) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewInputRef = useRef<HTMLInputElement>(null);
+  const [filter, setFilter] = useState<'all' | 'face' | 'body' | 'manual' | 'uasset'>('all');
+  const [search, setSearch] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [name, setName] = useState('');
+  const [englishName, setEnglishName] = useState('');
+  const [previewVideo, setPreviewVideo] = useState<File | null>(null);
+  const [motionType, setMotionType] = useState<MotionAssetType>('body');
+  const [notes, setNotes] = useState('');
+  const [message, setMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [cardWidth, setCardWidth] = useState(() => {
+    const saved = Number(window.localStorage.getItem('motion-asset-card-width'));
+    return saved >= 180 && saved <= 420 ? saved : 180;
+  });
+  const [detailOpen, setDetailOpen] = useState(true);
+  const [openingFolderId, setOpeningFolderId] = useState('');
+  const [folderMessage, setFolderMessage] = useState('');
+
+  useEffect(() => {
+    window.localStorage.setItem('motion-asset-card-width', String(cardWidth));
+  }, [cardWidth]);
+
+  const filteredAssets = useMemo(() => assets.filter((asset) => {
+    const filterMatches = filter === 'all'
+      || asset.motionType === filter
+      || (filter === 'manual' && asset.source === 'manual_upload')
+      || (filter === 'uasset' && asset.format === 'uasset');
+    const query = search.trim().toLowerCase();
+    const searchMatches = !query || [asset.name, asset.englishName, asset.fileName, asset.sourceVideoName, asset.notes]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(query));
+    return filterMatches && searchMatches;
+  }), [assets, filter, search]);
+
+  async function handleImport(event: React.FormEvent) {
+    event.preventDefault();
+    if (!file) {
+      setMessage('请先选择一个 FBX 或 UASSET 骨骼文件。');
+      return;
+    }
+    setSubmitting(true);
+    setMessage('');
+    try {
+      const asset = await uploadMotionAsset({ file, name, englishName, motionType, notes, previewVideo });
+      onAssetImported(asset);
+      setFile(null);
+      setName('');
+      setEnglishName('');
+      setPreviewVideo(null);
+      setNotes('');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      if (previewInputRef.current) {
+        previewInputRef.current.value = '';
+      }
+      setMessage('骨骼文件已复制到动作资产库。');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function playMotionPreview(event: React.MouseEvent<HTMLElement>) {
+    const video = event.currentTarget.querySelector('video');
+    void video?.play().catch(() => undefined);
+  }
+
+  function pauseMotionPreview(event: React.MouseEvent<HTMLElement>) {
+    const video = event.currentTarget.querySelector('video');
+    if (video) {
+      video.pause();
+      video.currentTime = 0;
+    }
+  }
+
+  async function handleOpenAssetFolder(asset: MotionAsset) {
+    setOpeningFolderId(asset.id);
+    setFolderMessage('正在打开骨骼文件夹。');
+    try {
+      await openMotionAssetFolder(asset.id);
+      setFolderMessage(`已打开“${asset.name}”所在文件夹。`);
+    } catch (error) {
+      setFolderMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setOpeningFolderId('');
+    }
+  }
+
+  return (
+    <section className="motion-assets-page">
+      <section className="panel motion-assets-header">
+        <div className="panel-title motion-assets-title">
+          <div>
+            <h2>动作资产库</h2>
+            <p>集中管理转换成功的骨骼动画和你手动选择的本地骨骼文件。</p>
+          </div>
+          <div className="motion-asset-metrics">
+            <span><strong>{assets.length}</strong>全部资产</span>
+            <span><strong>{assets.filter((asset) => asset.motionType === 'body').length}</strong>身体</span>
+            <span><strong>{assets.filter((asset) => asset.motionType === 'face').length}</strong>面部</span>
+          </div>
+        </div>
+
+        <details className="fold-panel motion-import-fold" open>
+          <summary>
+            <span>手动导入骨骼文件</span>
+            <small>支持 FBX 通用骨骼动画文件和 UASSET 虚幻引擎资产文件</small>
+          </summary>
+          <form className="motion-import-form" onSubmit={(event) => void handleImport(event)}>
+            <label className="motion-file-field">
+              <span>选择骨骼文件</span>
+              <input
+                accept=".fbx,.uasset"
+                onChange={(event) => {
+                  const nextFile = event.target.files?.[0] ?? null;
+                  setFile(nextFile);
+                  if (nextFile && !name) {
+                    const baseName = nextFile.name.replace(/\.(fbx|uasset)$/i, '');
+                    setName(baseName);
+                    if (/^[\x00-\x7f]+$/.test(baseName) && !englishName) {
+                      setEnglishName(baseName.replace(/[_-]+/g, ' '));
+                    }
+                  }
+                }}
+                ref={fileInputRef}
+                type="file"
+              />
+              <small>文件会复制到本项目的动作资产目录，不会修改原文件。</small>
+            </label>
+            <label>
+              <span>中文动作名</span>
+              <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：自然蹲起" />
+            </label>
+            <label>
+              <span>英文动作名</span>
+              <input value={englishName} onChange={(event) => setEnglishName(event.target.value)} placeholder="例如：Natural Squat" />
+            </label>
+            <label>
+              <span>动作范围</span>
+              <select value={motionType} onChange={(event) => setMotionType(event.target.value as MotionAssetType)}>
+                {(Object.entries(motionAssetTypeLabels) as Array<[MotionAssetType, string]>).map(([value, label]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="motion-preview-file-field">
+              <span>动作预览视频（可选）</span>
+              <input
+                accept="video/mp4,video/quicktime,video/webm,.mkv,.avi,.m4v"
+                onChange={(event) => setPreviewVideo(event.target.files?.[0] ?? null)}
+                ref={previewInputRef}
+                type="file"
+              />
+            </label>
+            <label className="motion-notes-field">
+              <span>备注</span>
+              <input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="例如：来自 UE 5.6 工程，适配女性标准身体骨架" />
+            </label>
+            <button className="primary-button compact" disabled={submitting || !file || !name.trim() || !englishName.trim()} type="submit">
+              {submitting ? '正在导入' : '导入到动作资产库'}
+            </button>
+          </form>
+          {message && <p className="notice-text motion-import-message">{message}</p>}
+        </details>
+      </section>
+
+      <section className={detailOpen ? 'motion-assets-workspace' : 'motion-assets-workspace detail-collapsed'}>
+        <section className="motion-assets-list-panel">
+          <div className="motion-assets-toolbar">
+            <div className="motion-asset-tabs">
+              {([
+                ['all', '全部'],
+                ['body', '身体'],
+                ['face', '面部'],
+                ['manual', '手动导入'],
+                ['uasset', '虚幻资产']
+              ] as const).map(([value, label]) => (
+                <button className={filter === value ? 'active' : ''} key={value} onClick={() => setFilter(value)} type="button">
+                  {label}
+                </button>
+              ))}
+            </div>
+            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索资产名、文件名或来源视频" />
+            <div className="motion-view-controls">
+              <div className="motion-size-control">
+                <span>素材卡片大小</span>
+                <button
+                  aria-label="减小素材卡片"
+                  disabled={cardWidth <= 180}
+                  onClick={() => setCardWidth((current) => Math.max(180, current - 20))}
+                  title="减小素材卡片"
+                  type="button"
+                >
+                  −
+                </button>
+                <input
+                  aria-label="素材卡片大小"
+                  max={420}
+                  min={180}
+                  onChange={(event) => setCardWidth(Number(event.target.value))}
+                  step={20}
+                  type="range"
+                  value={cardWidth}
+                />
+                <button
+                  aria-label="增大素材卡片"
+                  disabled={cardWidth >= 420}
+                  onClick={() => setCardWidth((current) => Math.min(420, current + 20))}
+                  title="增大素材卡片"
+                  type="button"
+                >
+                  +
+                </button>
+                <output>{cardWidth} 像素</output>
+              </div>
+              <button className="ghost-button" onClick={() => setDetailOpen((current) => !current)} type="button">
+                {detailOpen ? '收起资产详情' : '展开资产详情'}
+              </button>
+            </div>
+          </div>
+
+          <div className="motion-asset-list" role="list" style={{ ['--motion-card-width' as string]: `${cardWidth}px` }}>
+            {filteredAssets.map((asset) => (
+              <article
+                className={selectedAsset?.id === asset.id ? 'motion-asset-card active' : 'motion-asset-card'}
+                key={asset.id}
+                role="listitem"
+              >
+                <button
+                  className="motion-asset-card-select"
+                  onClick={() => onAssetSelect(asset.id)}
+                  onMouseEnter={playMotionPreview}
+                  onMouseLeave={pauseMotionPreview}
+                  type="button"
+                >
+                  <span className="motion-preview-media">
+                    {asset.previewVideoUrl ? (
+                      <video src={absoluteMediaUrl(asset.previewVideoUrl)} muted loop playsInline preload="metadata" />
+                    ) : (
+                      <span className="motion-preview-empty">未添加预览视频</span>
+                    )}
+                    <span className={`motion-format-badge ${asset.format}`}>{asset.format === 'fbx' ? 'FBX' : 'UE'}</span>
+                    <em className={asset.available ? 'available' : 'missing'}>{asset.available ? '文件可用' : '文件缺失'}</em>
+                  </span>
+                  <span className="motion-asset-card-body">
+                    <strong>{asset.name}</strong>
+                    <small className="motion-english-name">{asset.englishName}</small>
+                    <span>{motionAssetTypeLabels[asset.motionType]} · {motionAssetSourceLabels[asset.source]}</span>
+                    <span>{formatMotionAssetSize(asset.fileSize)} · {new Date(asset.createdAt).toLocaleDateString()}</span>
+                  </span>
+                </button>
+                <div className="motion-asset-card-actions">
+                  <span>动作预览</span>
+                  <button disabled={openingFolderId === asset.id} onClick={() => void handleOpenAssetFolder(asset)} type="button">
+                    {openingFolderId === asset.id ? '正在打开' : '打开文件夹'}
+                  </button>
+                </div>
+              </article>
+            ))}
+            {!filteredAssets.length && <div className="empty-table">当前分类还没有动作资产。</div>}
+          </div>
+        </section>
+
+        {detailOpen && <details
+          className="panel fold-panel motion-asset-inspector"
+          onToggle={(event) => {
+            if (!event.currentTarget.open) {
+              setDetailOpen(false);
+            }
+          }}
+          open
+        >
+          <summary>
+            <span>资产详情</span>
+            <small>{selectedAsset ? `${selectedAsset.name} · 可折叠` : '选择资产后查看'}</small>
+          </summary>
+          <div className="motion-asset-inspector-content">
+          {selectedAsset ? (
+            <>
+              <div className="panel-title compact-title">
+                <div>
+                  <h2>{selectedAsset.name}</h2>
+                  <p>{selectedAsset.englishName}</p>
+                </div>
+                <span className={`motion-detail-status ${selectedAsset.available ? 'available' : 'missing'}`}>
+                  {selectedAsset.available ? '文件可用' : '文件缺失'}
+                </span>
+              </div>
+              <div className="motion-detail-preview">
+                {selectedAsset.previewVideoUrl ? (
+                  <video src={absoluteMediaUrl(selectedAsset.previewVideoUrl)} controls loop playsInline preload="metadata" />
+                ) : (
+                  <div className="motion-preview-empty">这个资产还没有动作预览视频。</div>
+                )}
+              </div>
+              <div className="motion-asset-summary">
+                <div><span>中文动作名</span><strong>{selectedAsset.name}</strong></div>
+                <div><span>英文动作名</span><strong>{selectedAsset.englishName}</strong></div>
+                <div><span>动作范围</span><strong>{motionAssetTypeLabels[selectedAsset.motionType]}</strong></div>
+                <div><span>文件格式</span><strong>{selectedAsset.format === 'fbx' ? 'FBX 通用交换文件' : 'UASSET 虚幻资产'}</strong></div>
+                <div><span>文件大小</span><strong>{formatMotionAssetSize(selectedAsset.fileSize)}</strong></div>
+              </div>
+              <div className="button-row motion-asset-actions">
+                <button className="primary-button compact" disabled={openingFolderId === selectedAsset.id} onClick={() => void handleOpenAssetFolder(selectedAsset)} type="button">
+                  {openingFolderId === selectedAsset.id ? '正在打开' : '打开骨骼文件夹'}
+                </button>
+                <a className="ghost-button motion-download" href={absoluteMediaUrl(selectedAsset.fileUrl)} download={selectedAsset.fileName}>
+                  下载副本
+                </a>
+                {selectedAsset.sourceConversionId && (
+                  <button className="ghost-button" onClick={() => onOpenConversion(selectedAsset.sourceConversionId!)} type="button">
+                    查看来源任务
+                  </button>
+                )}
+              </div>
+              <details className="fold-panel motion-path-fold" open>
+                <summary><span>文件与骨架信息</span><small>导入目标工程时用于核对</small></summary>
+                <div className="motion-path-list">
+                  <div><strong>本地文件</strong><span>{selectedAsset.filePath}</span></div>
+                  {selectedAsset.ueAnimationAssetPath && <div><strong>原 UE 动画路径</strong><span>{selectedAsset.ueAnimationAssetPath}</span></div>}
+                  {selectedAsset.skeletonAssetPath && <div><strong>原骨架路径</strong><span>{selectedAsset.skeletonAssetPath}</span></div>}
+                  {selectedAsset.sourceVideoName && <div><strong>来源视频</strong><span>{selectedAsset.sourceVideoName}</span></div>}
+                  {selectedAsset.notes && <div><strong>备注</strong><span>{selectedAsset.notes}</span></div>}
+                </div>
+              </details>
+            </>
+          ) : (
+            <p className="empty-state">选择一个动作资产查看详情。</p>
+          )}
+          </div>
+        </details>}
+      </section>
+      {folderMessage && <p className="notice-text motion-folder-toast">{folderMessage}</p>}
+
+      <details className="panel fold-panel motion-tutorial-fold">
+        <summary>
+          <span>导入到自己的 MetaHuman 工程教程</span>
+          <small>按文件类型查看完整步骤，平时可以折叠</small>
+        </summary>
+        <div className="motion-tutorial-content">
+          <section>
+            <h3>开始前先确认</h3>
+            <ol>
+              <li><strong>确认虚幻引擎版本。</strong><span>目标工程版本最好与生成资产的版本一致；跨版本时优先使用 FBX 文件。</span></li>
+              <li><strong>备份目标工程。</strong><span>至少备份准备修改的电影序列和角色蓝图，避免骨架选择错误后难以恢复。</span></li>
+              <li><strong>找到目标角色骨架。</strong><span>打开 MetaHuman 角色蓝图，身体组件使用的是身体骨架，面部组件使用的是面部骨架，两者不能混用。</span></li>
+            </ol>
+          </section>
+
+          <section>
+            <h3>FBX 文件导入方法（推荐）</h3>
+            <ol>
+              <li><strong>创建保存目录。</strong><span>在内容浏览器中创建例如“内容/AI2MH/动作”的目录。</span></li>
+              <li><strong>点击导入。</strong><span>选择资产详情中的 FBX 文件。FBX 是不同软件之间传递骨骼动画的通用文件。</span></li>
+              <li><strong>关闭网格体导入。</strong><span>在导入设置中取消“导入网格体”，打开“导入动画”，因为这里只需要动作，不需要再生成一个人物模型。</span></li>
+              <li><strong>选择正确骨架。</strong><span>身体动作选择目标 MetaHuman 身体组件使用的骨架；面部动作选择 Face_Archetype_Skeleton，也就是 MetaHuman 的标准面部骨架。</span></li>
+              <li><strong>完成并检查。</strong><span>导入后双击动画，确认人物没有扭曲、关节方向正常、帧数和时长正确。</span></li>
+            </ol>
+          </section>
+
+          <section>
+            <h3>放入电影序列</h3>
+            <ol>
+              <li><strong>打开电影序列。</strong><span>把 MetaHuman 角色加入序列，并展开角色下面的 Body 身体组件或 Face 面部组件。</span></li>
+              <li><strong>添加动画轨道。</strong><span>在对应组件下添加“骨骼动画”轨道，再选择刚导入的动画。</span></li>
+              <li><strong>面部和身体分别放置。</strong><span>面部动画放在 Face 轨道，身体动画放在 Body 轨道；需要同时驱动时让两段动画从同一帧开始。</span></li>
+              <li><strong>检查播放范围。</strong><span>让电影序列的开始和结束帧覆盖完整动画，再播放检查脚底滑动和身体穿插。</span></li>
+            </ol>
+          </section>
+
+          <section>
+            <h3>UASSET 文件导入方法</h3>
+            <ol>
+              <li><strong>优先使用“迁移”。</strong><span>如果能打开原工程，请在资产上选择“资产操作 → 迁移”，这样虚幻引擎会一起复制依赖文件。</span></li>
+              <li><strong>手动复制有限制。</strong><span>只有引擎版本一致且依赖完整时，才建议关闭编辑器后把 UASSET 文件复制到目标工程 Content 目录，并保持原来的相对目录结构。</span></li>
+              <li><strong>不要直接双击文件。</strong><span>UASSET 不是普通模型文件，必须放进虚幻工程的 Content 目录后由内容浏览器读取。</span></li>
+            </ol>
+          </section>
+
+          <section className="motion-troubleshooting">
+            <h3>常见问题</h3>
+            <p><strong>人物严重扭曲：</strong>通常是导入时选错身体骨架，应删除错误动画后重新选择目标角色实际使用的骨架。</p>
+            <p><strong>动画不播放：</strong>检查动画是否放在正确的 Body 或 Face 组件轨道，并确认片段没有被其他动画覆盖。</p>
+            <p><strong>UASSET 显示缺失：</strong>通常是缺少依赖文件或引擎版本不一致，改用 FBX 导入最稳妥。</p>
+          </section>
+        </div>
+      </details>
     </section>
   );
 }
@@ -3527,6 +4853,12 @@ function JobDetail({ job }: { job: JobRecord }) {
         <span>{new Date(job.updatedAt).toLocaleString()}</span>
       </div>
 
+      <div className="model-status-card job-parameter-summary">
+        <div><span>模型</span><strong>{job.input.modelName || '旧任务未记录'}</strong></div>
+        <div><span>比例与时长</span><strong>{job.input.aspectRatio || '未记录'} · {job.input.duration} 秒</strong></div>
+        <div><span>积分消耗</span><strong>{getJobCostDisplay(job)}</strong></div>
+      </div>
+
       <div className="stage-list">
         {job.stages.map((stage) => (
           <div key={stage.key} className={`stage ${stage.status}`}>
@@ -3568,6 +4900,71 @@ function JobDetail({ job }: { job: JobRecord }) {
           ))}
         </ul>
       </details>
+    </div>
+  );
+}
+
+function JobHistoryPanel({ jobs, activeJobId, onJobSelect }: { jobs: JobRecord[]; activeJobId?: string; onJobSelect: (jobId: string) => void }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 6;
+  const totalPages = Math.max(1, Math.ceil(jobs.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const visibleJobs = jobs.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  return (
+    <div className="panel history-panel">
+      <div className="panel-title">
+        <div>
+          <h2>历史任务</h2>
+          <p>共 {jobs.length} 条，生成成功后会自动登记到源视频素材库。</p>
+        </div>
+      </div>
+
+      {visibleJobs.length ? (
+        <div className="history-card-list">
+          {visibleJobs.map((job) => (
+            <button
+              key={job.jobId}
+              className={job.jobId === activeJobId ? 'history-job-card active' : 'history-job-card'}
+              onClick={() => onJobSelect(job.jobId)}
+              type="button"
+            >
+              <span className="history-thumb">
+                {job.outputs.videoUrl && /\.(mp4|webm|mov)$/i.test(job.outputs.videoUrl) ? (
+                  <video src={absoluteMediaUrl(job.outputs.videoUrl)} muted preload="metadata" />
+                ) : (
+                  <img src={absoluteMediaUrl(job.input.imageUrl)} alt="任务参考图" />
+                )}
+                <em>{statusLabels[job.status]}</em>
+              </span>
+              <span className="history-job-content">
+                <strong>{displayName(job.input.action || job.jobId)}</strong>
+                <span className="history-meta-grid">
+                  <small><b>比例</b>{job.input.aspectRatio || '未记录'}</small>
+                  <small><b>时长</b>{job.input.duration} 秒</small>
+                  <small><b>模型</b>{job.input.modelName || '旧任务未记录'}</small>
+                  <small><b>清晰度</b>{getResolutionLabel(job.input.resolution as ResolutionOption)}</small>
+                  <small><b>消耗</b>{getJobCostDisplay(job)}</small>
+                  <small><b>日期</b>{new Date(job.createdAt).toLocaleDateString()}</small>
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="empty-state">还没有历史任务。</p>
+      )}
+      {totalPages > 1 && (
+        <div className="pagination-row">
+          <button type="button" disabled={safePage <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>上一页</button>
+          <span>第 {safePage} / {totalPages} 页</span>
+          <button type="button" disabled={safePage >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>下一页</button>
+        </div>
+      )}
     </div>
   );
 }

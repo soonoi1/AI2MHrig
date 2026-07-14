@@ -51,7 +51,19 @@ export const config = {
     sourceVideos: path.resolve(repoRoot, 'storage/source-videos'),
     referenceImages: path.resolve(repoRoot, 'storage/reference-images'),
     jobs: path.resolve(repoRoot, 'storage/jobs'),
+    conversions: path.resolve(repoRoot, 'storage/conversions'),
+    motionAssets: path.resolve(repoRoot, 'storage/motion-assets'),
     exports: path.resolve(repoRoot, 'storage/exports'),
     appConfig: path.resolve(repoRoot, 'storage/app-config')
+  },
+  unreal: {
+    editorPath: process.env.UE58_EDITOR_PATH ?? 'C:\\Program Files\\Epic Games\\UE_5.8\\Engine\\Binaries\\Win64\\UnrealEditor-Cmd.exe',
+    projectPath: process.env.UE58_PROJECT_PATH ?? 'D:\\UE5\\metahuman\\digitaltest\\CC5_HS3\\AI2HM\\ai2hmFACE\\ai2hmFACE.uproject',
+    targetFolder: process.env.UE58_TARGET_FOLDER ?? '/Game/AI2MHRig/Generated',
+    faceSkeletonPath:
+      process.env.UE58_FACE_SKELETON_PATH ??
+      '/Game/MetaHumans/Common/Face/Face_Archetype_Skeleton.Face_Archetype_Skeleton',
+    bodySkeletalMeshPath: process.env.UE58_BODY_SKELETAL_MESH_PATH ?? '',
+    timeoutMs: Number(process.env.UE58_TIMEOUT_MS ?? 7_200_000)
   }
 };

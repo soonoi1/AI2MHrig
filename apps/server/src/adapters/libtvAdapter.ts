@@ -170,7 +170,7 @@ export class LibTvVideoAdapter implements VideoGenerationAdapter {
 
     const logs = [
       `执行 LibTV CLI: ${this.settings.cliPath}`,
-      `LibTV 低消耗配置：${this.settings.modelName} / ${this.settings.resolution} / ${this.settings.duration}s / sound=${this.settings.enableSound ? 'on' : 'off'}`
+      `LibTV 生成配置：${job.input.modelName || this.settings.modelName} / ${job.input.aspectRatio || this.settings.ratio} / ${job.input.resolution || this.settings.resolution} / ${job.input.duration || this.settings.duration}s / sound=${this.settings.enableSound ? 'on' : 'off'}`
     ];
 
     let projectUuid = this.settings.projectUuid;
@@ -202,17 +202,17 @@ export class LibTvVideoAdapter implements VideoGenerationAdapter {
         '--prompt',
         job.input.prompt,
         '--set',
-        `model=${this.settings.modelName}`,
+        `model=${job.input.modelName || this.settings.modelName}`,
         '--set',
         `modeType=${this.settings.modeType}`,
         '--set',
         `count=${this.settings.count}`,
         '--set',
-        `ratio=${this.settings.ratio}`,
+        `ratio=${job.input.aspectRatio || this.settings.ratio}`,
         '--set',
-        `resolution=${this.settings.resolution}`,
+        `resolution=${job.input.resolution || this.settings.resolution}`,
         '--set',
-        `duration=${this.settings.duration}`,
+        `duration=${job.input.duration || this.settings.duration}`,
         '--set',
         `enableSound=${this.settings.enableSound ? 'on' : 'off'}`,
         '--set',

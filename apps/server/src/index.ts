@@ -7,9 +7,13 @@ import { jobsRouter } from './routes/jobs.js';
 import { providerSettingsRouter } from './routes/providerSettings.js';
 import { referenceImagesRouter } from './routes/referenceImages.js';
 import { sourceVideosRouter } from './routes/sourceVideos.js';
+import { conversionsRouter } from './routes/conversions.js';
+import { motionAssetsRouter } from './routes/motionAssets.js';
 import { getProviderSettings } from './services/providerSettingsStore.js';
+import { resumeConversionQueue } from './services/conversionRunner.js';
 
 await initStorage();
+await resumeConversionQueue();
 
 const app = express();
 
@@ -32,6 +36,8 @@ app.use('/api/jobs', jobsRouter);
 app.use('/api/provider-settings', providerSettingsRouter);
 app.use('/api/reference-images', referenceImagesRouter);
 app.use('/api/source-videos', sourceVideosRouter);
+app.use('/api/conversions', conversionsRouter);
+app.use('/api/motion-assets', motionAssetsRouter);
 
 app.use(express.static(path.resolve(config.repoRoot, 'apps/web/dist')));
 

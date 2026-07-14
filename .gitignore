@@ -11,9 +11,14 @@ storage/exports/**
 storage/source-videos/**
 storage/reference-images/**
 storage/app-config/**
+storage/conversions/**
+storage/motion-assets/**
+storage/server-*.log
 output/
 !storage/uploads/.gitkeep
 !storage/videos/.gitkeep
 !storage/jobs/.gitkeep
 !storage/exports/.gitkeep
 !storage/reference-images/.gitkeep
+!storage/conversions/.gitkeep
+!storage/motion-assets/.gitkeep

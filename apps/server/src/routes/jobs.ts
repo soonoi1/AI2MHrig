@@ -55,6 +55,9 @@ jobsRouter.post('/', upload.single('image'), async (req, res, next) => {
     const body = req.body as Record<string, string>;
     const request: CreateJobRequest = {
       provider: (body.provider as CreateJobRequest['provider']) || undefined,
+      modelName: body.modelName?.trim() || undefined,
+      aspectRatio: body.aspectRatio?.trim() || undefined,
+      estimatedCost: body.estimatedCost?.trim() || undefined,
       prompt: body.prompt?.trim() ?? '',
       negativePrompt: body.negativePrompt?.trim() || undefined,
       character: body.character?.trim() || undefined,

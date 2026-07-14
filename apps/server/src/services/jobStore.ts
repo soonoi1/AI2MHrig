@@ -10,6 +10,8 @@ async function ensureStorage() {
     fs.mkdir(config.storage.sourceVideos, { recursive: true }),
     fs.mkdir(config.storage.referenceImages, { recursive: true }),
     fs.mkdir(config.storage.jobs, { recursive: true }),
+    fs.mkdir(config.storage.conversions, { recursive: true }),
+    fs.mkdir(config.storage.motionAssets, { recursive: true }),
     fs.mkdir(config.storage.exports, { recursive: true }),
     fs.mkdir(config.storage.appConfig, { recursive: true })
   ]);

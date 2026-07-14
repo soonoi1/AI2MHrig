@@ -71,16 +71,16 @@ export class JimengVideoAdapter implements VideoGenerationAdapter {
       '--duration',
       String(job.input.duration || this.settings.duration),
       '--video_resolution',
-      this.settings.videoResolution,
+      job.input.resolution || this.settings.videoResolution,
       '--model_version',
-      this.settings.modelVersion,
+      job.input.modelName || this.settings.modelVersion,
       '--poll',
       '240'
     ];
 
     const logs = [
       `执行即梦 CLI: ${this.settings.cliPath} ${args.join(' ')}`,
-      `即梦低消耗配置：${this.settings.modelVersion} / ${this.settings.videoResolution} / ${job.input.duration || this.settings.duration}s`
+      `即梦生成配置：${job.input.modelName || this.settings.modelVersion} / ${job.input.resolution || this.settings.videoResolution} / 比例跟随输入图片 / ${job.input.duration || this.settings.duration}s`
     ];
 
     const stdout = await new Promise<string>((resolve, reject) => {

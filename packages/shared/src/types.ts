@@ -26,6 +26,9 @@ export interface StageState {
 
 export interface CreateJobRequest {
   provider?: VideoProviderId;
+  modelName?: string;
+  aspectRatio?: string;
+  estimatedCost?: string;
   prompt: string;
   negativePrompt?: string;
   character?: string;
@@ -262,4 +265,131 @@ export interface ProviderSettings {
 
 export interface ProviderSettingsResponse {
   settings: ProviderSettings;
+}
+
+export type ConversionMode = 'face' | 'body' | 'face_and_body';
+export type ConversionStatus =
+  | 'queued'
+  | 'preparing'
+  | 'running_ue'
+  | 'completed'
+  | 'failed';
+export type ConversionStepKey = 'preflight' | 'extract_frames' | 'ue_solve' | 'export_assets';
+
+export interface ConversionStep {
+  key: ConversionStepKey;
+  title: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  description: string;
+}
+
+export interface CreateConversionRequest {
+  sourceVideoId: string;
+  mode: ConversionMode;
+  ueEditorPath?: string;
+  ueProjectPath?: string;
+  targetFolder?: string;
+  faceSkeletonPath?: string;
+  bodySkeletalMeshPath?: string;
+  bodyHeight?: number;
+  enableFootLocking?: boolean;
+}
+
+export interface ConversionOutputs {
+  frameDirectory?: string;
+  performanceAssetPath?: string;
+  faceAnimationAssetPath?: string;
+  bodySkeletalMeshAssetPath?: string;
+  bodySkeletonAssetPath?: string;
+  bodyAnimationAssetPath?: string;
+  faceFbxPath?: string;
+  bodyFbxPath?: string;
+  ueLogPath?: string;
+  resultPath?: string;
+}
+
+export interface ConversionJob {
+  id: string;
+  sourceVideoId: string;
+  sourceVideoName: string;
+  sourceVideoPath: string;
+  sourceVideoUrl: string;
+  mode: ConversionMode;
+  status: ConversionStatus;
+  progress: number;
+  ueEditorPath: string;
+  ueProjectPath: string;
+  targetFolder: string;
+  faceSkeletonPath: string;
+  bodySkeletalMeshPath?: string;
+  bodyHeight: number;
+  enableFootLocking: boolean;
+  steps: ConversionStep[];
+  outputs: ConversionOutputs;
+  logs: string[];
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConversionJobsResponse {
+  jobs: ConversionJob[];
+}
+
+export interface ConversionJobResponse {
+  job: ConversionJob;
+}
+
+export interface ConversionCapability {
+  key: 'ue58' | 'project' | 'ffmpeg' | 'face' | 'body';
+  label: string;
+  available: boolean;
+  detail: string;
+}
+
+export interface ConversionCapabilitiesResponse {
+  capabilities: ConversionCapability[];
+  defaults: {
+    ueEditorPath: string;
+    ueProjectPath: string;
+    targetFolder: string;
+    faceSkeletonPath: string;
+    bodySkeletalMeshPath: string;
+  };
+}
+
+export type MotionAssetType = 'face' | 'body' | 'face_and_body' | 'unknown';
+export type MotionAssetFormat = 'fbx' | 'uasset';
+export type MotionAssetSource = 'conversion' | 'manual_upload';
+
+export interface MotionAsset {
+  id: string;
+  name: string;
+  englishName: string;
+  motionType: MotionAssetType;
+  format: MotionAssetFormat;
+  source: MotionAssetSource;
+  fileName: string;
+  filePath: string;
+  fileUrl: string;
+  fileSize: number;
+  available: boolean;
+  previewVideoPath?: string;
+  previewVideoUrl?: string;
+  sourceConversionId?: string;
+  sourceVideoId?: string;
+  sourceVideoName?: string;
+  ueAnimationAssetPath?: string;
+  skeletonAssetPath?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MotionAssetsResponse {
+  assets: MotionAsset[];
+}
+
+export interface MotionAssetResponse {
+  asset: MotionAsset;
 }

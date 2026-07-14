@@ -32,13 +32,13 @@ React Web UI
   - 通过已安装 CLI 生成视频
   - 支持图片到视频、提示词参数和输出目录管理
 - UE 自动化桥接
-  - 将生成视频交给 UE5.8 视频转动画流程
+  - 将生成视频交给 UE 5.8 视频转动画流程
   - 分别处理面部动画资产和全身动作骨骼资产
   - 输出到指定 UE 项目的 Content 路径
 
 ## 当前实现状态
 
-已完成 MVP 0.1 的可运行基础版本：
+当前已经形成可运行的“人物图片 -> 视频 -> 源视频素材库 -> UE 5.8 转换”工作流：
 
 - Monorepo 工作区：`apps/web`、`apps/server`、`packages/shared`
 - React + Vite + TypeScript 前端
@@ -47,7 +47,13 @@ React Web UI
 - 视频生成任务创建、状态保存和轮询
 - Mock 视频生成 adapter，便于在即梦 CLI 参数未最终确认前保持第一阶段可用
 - Jimeng CLI adapter 框架，后续根据真实 CLI 参数调整即可切换
-- UE5.8 手动验证阶段和 UE 自动化桥接阶段已在任务状态中预留
+- 源视频素材库支持分类、筛选、悬停播放、打标和本地文件导入
+- 素材详情可直接进入下一阶段，并自动带入当前视频
+- UE 5.8 转换任务支持持久化队列、四步进度、失败重试和完整日志
+- 自动执行视频抽帧、MetaHuman 动作解算、UE 动画序列保存和 FBX 导出
+- 已用 4 秒正脸待机视频完成真实面部转换验证，共解算 242 帧
+
+这里的“UE 动画序列”是虚幻引擎内部直接保存和播放的骨骼动画资产；“FBX”是可以在不同三维软件之间交换的动画文件。
 
 ## 本地运行
 
@@ -67,6 +73,26 @@ npm run dev
 
 - Web: `http://localhost:5173`
 - API: `http://localhost:8787`
+
+### UE 5.8 转换配置
+
+默认会读取本机已经验证过的 UE 5.8 环境，也可以在 `.env` 中覆盖：
+
+```bash
+UE58_EDITOR_PATH=C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe
+UE58_PROJECT_PATH=D:\UE5\metahuman\digitaltest\CC5_HS3\AI2HM\ai2hmFACE\ai2hmFACE.uproject
+UE58_TARGET_FOLDER=/Game/AI2MHRig/Generated
+UE58_FACE_SKELETON_PATH=/Game/MetaHumans/Common/Face/Face_Archetype_Skeleton.Face_Archetype_Skeleton
+```
+
+这些配置的通俗含义：
+
+- `UE58_EDITOR_PATH`：UE 5.8 命令行程序在电脑上的位置。
+- `UE58_PROJECT_PATH`：专门用于转换动作的 UE 5.8 工程。
+- `UE58_TARGET_FOLDER`：转换完成后，资产在 UE 内容浏览器里的保存目录。
+- `UE58_FACE_SKELETON_PATH`：MetaHuman 面部骨骼在 UE 工程里的位置。
+
+全身动作还需要 Epic 在 Fab 发布的免费“MetaHuman Animator 无标记动作捕捉”插件。它负责从普通视频识别身体和手部动作；没有安装时，系统会明确显示“身体跟踪解算器未加载”，不会把失败任务当成成功。
 
 默认使用 Mock 视频生成器：
 

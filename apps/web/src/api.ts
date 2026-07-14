@@ -1,11 +1,20 @@
 import type {
+  ConversionCapabilitiesResponse,
+  ConversionJob,
+  ConversionJobResponse,
+  ConversionJobsResponse,
   CreateJobRequest,
   CreateJobResponse,
+  CreateConversionRequest,
   GenerateReferenceImagesRequest,
   GenerateReferenceImagesResponse,
   HealthResponse,
   JobRecord,
   JobsResponse,
+  MotionAsset,
+  MotionAssetResponse,
+  MotionAssetsResponse,
+  MotionAssetType,
   ProviderSettings,
   ProviderSettingsResponse,
   ReferenceImageAsset,
@@ -68,6 +77,110 @@ export async function createJob(input: CreateJobRequest, image: File): Promise<J
 
   const payload = (await response.json()) as CreateJobResponse;
   return payload.job;
+}
+
+export async function listConversionJobs(): Promise<ConversionJob[]> {
+  const response = await fetch(`${API_ROOT}/conversions`);
+  if (!response.ok) {
+    throw new Error('转换任务列表加载失败');
+  }
+  const payload = (await response.json()) as ConversionJobsResponse;
+  return payload.jobs;
+}
+
+export async function getConversionJob(jobId: string): Promise<ConversionJob> {
+  const response = await fetch(`${API_ROOT}/conversions/${jobId}`);
+  if (!response.ok) {
+    throw new Error('转换任务详情加载失败');
+  }
+  const payload = (await response.json()) as ConversionJobResponse;
+  return payload.job;
+}
+
+export async function getConversionCapabilities(): Promise<ConversionCapabilitiesResponse> {
+  const response = await fetch(`${API_ROOT}/conversions/capabilities`);
+  if (!response.ok) {
+    throw new Error('UE 5.8 环境检查失败');
+  }
+  return response.json() as Promise<ConversionCapabilitiesResponse>;
+}
+
+export async function createConversion(input: CreateConversionRequest): Promise<ConversionJob> {
+  const response = await fetch(`${API_ROOT}/conversions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '转换任务创建失败');
+  }
+  const payload = (await response.json()) as ConversionJobResponse;
+  return payload.job;
+}
+
+export async function retryConversion(jobId: string): Promise<ConversionJob> {
+  const response = await fetch(`${API_ROOT}/conversions/${jobId}/retry`, { method: 'POST' });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '转换任务重试失败');
+  }
+  const payload = (await response.json()) as ConversionJobResponse;
+  return payload.job;
+}
+
+export async function openConversionOutput(jobId: string): Promise<void> {
+  const response = await fetch(`${API_ROOT}/conversions/${jobId}/open-output`, { method: 'POST' });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '打开转换输出失败');
+  }
+}
+
+export async function listMotionAssets(): Promise<MotionAsset[]> {
+  const response = await fetch(`${API_ROOT}/motion-assets`);
+  if (!response.ok) {
+    throw new Error('动作资产库加载失败');
+  }
+  const payload = (await response.json()) as MotionAssetsResponse;
+  return payload.assets;
+}
+
+export async function uploadMotionAsset(input: {
+  file: File;
+  name: string;
+  englishName: string;
+  motionType: MotionAssetType;
+  notes: string;
+  previewVideo?: File | null;
+}): Promise<MotionAsset> {
+  const formData = new FormData();
+  formData.set('skeletonFile', input.file);
+  formData.set('name', input.name);
+  formData.set('englishName', input.englishName);
+  formData.set('motionType', input.motionType);
+  formData.set('notes', input.notes);
+  if (input.previewVideo) {
+    formData.set('previewVideo', input.previewVideo);
+  }
+  const response = await fetch(`${API_ROOT}/motion-assets/upload`, {
+    method: 'POST',
+    body: formData
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '骨骼文件导入失败');
+  }
+  const payload = (await response.json()) as MotionAssetResponse;
+  return payload.asset;
+}
+
+export async function openMotionAssetFolder(assetId: string): Promise<void> {
+  const response = await fetch(`${API_ROOT}/motion-assets/${assetId}/open-folder`, { method: 'POST' });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '打开动作资产文件夹失败');
+  }
 }
 
 export async function getProviderSettings(): Promise<ProviderSettings> {
