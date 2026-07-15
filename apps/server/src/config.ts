@@ -36,8 +36,9 @@ dotenv.config({ path: path.resolve(repoRoot, '.env') });
 
 export const config = {
   repoRoot,
-  port: Number(process.env.PORT ?? 8787),
-  publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'http://localhost:8787',
+  host: process.env.HOST ?? '0.0.0.0',
+  port: Number(process.env.PORT ?? 8790),
+  publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'http://localhost:8790',
   videoProvider: process.env.VIDEO_PROVIDER ?? 'mock',
   jimeng: {
     cliPath: process.env.JIMENG_CLI_PATH ?? 'dreamina',

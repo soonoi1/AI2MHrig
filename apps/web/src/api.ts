@@ -152,6 +152,9 @@ export async function uploadMotionAsset(input: {
   englishName: string;
   motionType: MotionAssetType;
   notes: string;
+  characterId?: string;
+  characterName?: string;
+  stateTag?: string;
   previewVideo?: File | null;
 }): Promise<MotionAsset> {
   const formData = new FormData();
@@ -160,6 +163,9 @@ export async function uploadMotionAsset(input: {
   formData.set('englishName', input.englishName);
   formData.set('motionType', input.motionType);
   formData.set('notes', input.notes);
+  formData.set('characterId', input.characterId ?? '');
+  formData.set('characterName', input.characterName ?? '');
+  formData.set('stateTag', input.stateTag ?? '');
   if (input.previewVideo) {
     formData.set('previewVideo', input.previewVideo);
   }
@@ -181,6 +187,19 @@ export async function openMotionAssetFolder(assetId: string): Promise<void> {
     const payload = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(payload?.error ?? '打开动作资产文件夹失败');
   }
+}
+
+export async function downloadMotionAssets(assetIds: string[]): Promise<Blob> {
+  const response = await fetch(`${API_ROOT}/motion-assets/batch-download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assetIds })
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '批量下载骨骼失败');
+  }
+  return response.blob();
 }
 
 export async function getProviderSettings(): Promise<ProviderSettings> {

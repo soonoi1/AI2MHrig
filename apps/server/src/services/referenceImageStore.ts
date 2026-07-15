@@ -44,6 +44,8 @@ function readString(input: Record<string, unknown>, key: keyof ReferenceImageMet
 export function parseReferenceImageMetadataInput(input: Record<string, unknown>): ReferenceImageMetadataInput {
   return {
     name: readString(input, 'name'),
+    characterId: readString(input, 'characterId'),
+    characterName: readString(input, 'characterName'),
     shotType: (input.shotType as ReferenceImageShotType) || undefined,
     ageGroup: readString(input, 'ageGroup'),
     gender: readString(input, 'gender'),
@@ -109,6 +111,8 @@ function buildAsset(params: {
   return {
     id,
     name: params.metadata.name || fallbackName,
+    characterId: params.metadata.characterId || id,
+    characterName: params.metadata.characterName || params.metadata.name || fallbackName,
     sourceType: params.sourceType,
     provider: params.provider,
     imagePath: params.imagePath,

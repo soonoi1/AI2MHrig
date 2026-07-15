@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { MotionAsset, MotionAssetType } from '@ai2mhrig/shared';
 import { config } from '../config.js';
 import { listConversionJobs } from './conversionStore.js';
+import { listSourceVideos } from './sourceVideoStore.js';
 
 function assetDirectory(assetId: string) {
   return path.join(config.storage.motionAssets, assetId);
@@ -45,6 +46,17 @@ function inferEnglishMotionName(sourceName: string, motionType: MotionAssetType)
   return `${baseName} - ${suffix[motionType]}`;
 }
 
+function normalizeLegacyActionName(sourceName: string) {
+  const normalized = sourceName.trim().replace(/^(即梦|LibTV|libtv)[ _-]*/i, '');
+  const aliases: Array<[RegExp, string]> = [
+    [/neutral[_ -]?idle[_ -]?blink[_ -]?loop/i, '中性待机眨眼循环'],
+    [/front[_ -]?facing[_ -]?idle[_ -]?blink[_ -]?loop/i, '正脸眨眼待机循环'],
+    [/natural[_ -]?squat/i, '自然蹲起'],
+    [/gentle[_ -]?presentation[_ -]?gesture/i, '讲解时轻微手势']
+  ];
+  return aliases.find(([pattern]) => pattern.test(normalized))?.[1] || normalized;
+}
+
 async function fileInfo(filePath: string) {
   try {
     const stat = await fs.stat(filePath);
@@ -55,10 +67,14 @@ async function fileInfo(filePath: string) {
 }
 
 async function listConvertedAssets(): Promise<MotionAsset[]> {
-  const jobs = await listConversionJobs();
+  const [jobs, sourceVideos] = await Promise.all([listConversionJobs(), listSourceVideos()]);
   const assets: MotionAsset[] = [];
 
   for (const job of jobs.filter((item) => item.status === 'completed')) {
+    const sourceVideo = sourceVideos.find((item) => item.id === job.sourceVideoId);
+    const actionName = job.actionName || normalizeLegacyActionName(job.sourceVideoName);
+    const actionEnglishName = job.actionEnglishName || inferEnglishMotionName(job.sourceVideoName, 'unknown').replace(/ - Animation$/, '');
+    const actionDescription = job.actionDescription || '由 UE 5.8 MetaHuman 转换任务自动生成。';
     const candidates = [
       {
         key: 'face',
@@ -84,8 +100,11 @@ async function listConvertedAssets(): Promise<MotionAsset[]> {
       const id = `motion_${job.id}_${candidate.key}`;
       assets.push({
         id,
-        name: `${job.sourceVideoName} - ${candidate.label}动作`,
-        englishName: inferEnglishMotionName(job.sourceVideoName, candidate.key),
+        name: `${actionName} - ${candidate.label}动作`,
+        characterId: job.characterId || sourceVideo?.characterId,
+        characterName: job.characterName || sourceVideo?.characterName,
+        stateTag: job.stateTag || sourceVideo?.stateTag || sourceVideo?.emotion || actionName,
+        englishName: `${actionEnglishName} - ${candidate.key === 'face' ? 'Face Animation' : 'Body Animation'}`,
         motionType: candidate.key,
         format: 'fbx',
         source: 'conversion',
@@ -101,7 +120,7 @@ async function listConvertedAssets(): Promise<MotionAsset[]> {
         sourceVideoName: job.sourceVideoName,
         ueAnimationAssetPath: candidate.ueAnimationAssetPath,
         skeletonAssetPath: candidate.skeletonAssetPath,
-        notes: '由 UE 5.8 MetaHuman 转换任务自动生成。',
+        notes: actionDescription,
         createdAt: job.createdAt,
         updatedAt: job.updatedAt
       });
@@ -148,6 +167,9 @@ export async function createManualMotionAsset(input: {
   englishName?: string;
   motionType?: MotionAssetType;
   notes?: string;
+  characterId?: string;
+  characterName?: string;
+  stateTag?: string;
   previewTempPath?: string;
   previewOriginalName?: string;
 }): Promise<MotionAsset> {
@@ -178,6 +200,9 @@ export async function createManualMotionAsset(input: {
   const asset: MotionAsset = {
     id,
     name: input.name?.trim() || path.basename(fileName, extension),
+    characterId: input.characterId?.trim() || undefined,
+    characterName: input.characterName?.trim() || undefined,
+    stateTag: input.stateTag?.trim() || undefined,
     englishName: input.englishName?.trim() || inferEnglishMotionName(input.name || fileName, input.motionType ?? 'unknown'),
     motionType: input.motionType ?? 'unknown',
     format: extension === '.fbx' ? 'fbx' : 'uasset',

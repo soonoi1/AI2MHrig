@@ -61,6 +61,22 @@ function normalizeTargetFolder(value: string) {
   return trimmed;
 }
 
+function defaultEnglishActionName(sourceName: string) {
+  const rules: Array<[RegExp, string]> = [
+    [/蹲起/, 'Squat and Stand'],
+    [/眨眼/, 'Blink'],
+    [/点头/, 'Nod'],
+    [/挥手/, 'Wave'],
+    [/讲解|手势/, 'Presentation Gesture'],
+    [/待机/, 'Idle']
+  ];
+  return rules.find(([pattern]) => pattern.test(sourceName))?.[1] ?? 'Converted Motion';
+}
+
+function safeExportName(value: string) {
+  return value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || '动作';
+}
+
 export async function createConversionJob(request: CreateConversionRequest): Promise<ConversionJob> {
   const source = await getSourceVideo(request.sourceVideoId);
   if (!source) {
@@ -76,7 +92,14 @@ export async function createConversionJob(request: CreateConversionRequest): Pro
     sourceVideoName: source.name,
     sourceVideoPath: source.videoPath,
     sourceVideoUrl: source.videoUrl,
+    characterId: source.characterId,
+    characterName: source.characterName,
+    stateTag: source.stateTag || source.emotion || source.actionName,
     mode: request.mode,
+    faceMotionMode: request.faceMotionMode ?? 'face_with_neck',
+    actionName: request.actionName?.trim() || source.actionName || source.name,
+    actionEnglishName: request.actionEnglishName?.trim() || defaultEnglishActionName(source.actionName || source.name),
+    actionDescription: request.actionDescription?.trim() || source.notes?.trim() || '用于 MetaHuman 骨骼驱动的动作资产。',
     status: 'queued',
     progress: 0,
     ueEditorPath: path.resolve(request.ueEditorPath || config.unreal.editorPath),
@@ -109,6 +132,10 @@ export async function retryConversionJob(jobId: string): Promise<ConversionJob> 
   return createConversionJob({
     sourceVideoId: existing.sourceVideoId,
     mode: existing.mode,
+    faceMotionMode: existing.faceMotionMode ?? 'face_with_neck',
+    actionName: existing.actionName,
+    actionEnglishName: existing.actionEnglishName,
+    actionDescription: existing.actionDescription,
     ueEditorPath: existing.ueEditorPath,
     ueProjectPath: existing.ueProjectPath,
     targetFolder: targetBase,
@@ -216,9 +243,10 @@ async function runConversion(jobId: string) {
   const scriptLogPath = path.join(workDirectory, 'ue-script.log');
   const processLogPath = path.join(workDirectory, 'ue-process.log');
   const resultPath = path.join(workDirectory, 'result.json');
-  const exportDirectory = path.join(config.storage.exports, 'conversions', job.id);
-  const faceFbxPath = path.join(exportDirectory, `${job.id}_Face.fbx`);
-  const bodyFbxPath = path.join(exportDirectory, `${job.id}_Body.fbx`);
+    const exportDirectory = path.join(config.storage.exports, 'conversions', job.id);
+  const exportName = safeExportName(`${job.actionName}_${job.actionEnglishName}`);
+  const faceFbxPath = path.join(exportDirectory, `${exportName}_面部.fbx`);
+  const bodyFbxPath = path.join(exportDirectory, `${exportName}_身体.fbx`);
 
   try {
     job = await setStep(job, 'preflight', 'running', '正在检查本地文件和 UE 5.8 环境。', 'preparing', 5);
@@ -250,9 +278,10 @@ async function runConversion(jobId: string) {
     }
     job = await setStep(job, 'extract_frames', 'completed', `视频已拆分为 ${frameCount} 帧图片。`, 'preparing', 35);
 
-    const token = job.id.replace(/[^A-Za-z0-9_]/g, '_');
+    const token = `${job.actionEnglishName}_${job.id}`.replace(/[^A-Za-z0-9_]/g, '_');
     const script = buildUnrealConversionScript({
       mode: job.mode,
+      faceMotionMode: job.faceMotionMode ?? 'face_with_neck',
       framesDirectory,
       resultPath,
       scriptLogPath,
@@ -310,6 +339,23 @@ async function runConversion(jobId: string) {
       ueLogPath: processLogPath,
       resultPath
     }, scriptLogs);
+
+    await fs.writeFile(
+      path.join(exportDirectory, '动作说明.json'),
+      JSON.stringify({
+        中文动作名: job.actionName,
+        英文动作名: job.actionEnglishName,
+        动作简介: job.actionDescription,
+        角色名称: job.characterName || '未归类角色',
+        角色归档编号: job.characterId || '',
+        状态分类: job.stateTag || '未分类状态',
+        转换范围: job.mode,
+        源视频: job.sourceVideoName,
+        转换任务: job.id,
+        生成时间: job.createdAt
+      }, null, 2),
+      'utf8'
+    );
 
     const source = await getSourceVideo(job.sourceVideoId);
     if (source) {

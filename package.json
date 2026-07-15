@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "concurrently \"npm run dev --workspace @ai2mhrig/server\" \"npm run dev --workspace @ai2mhrig/web\"",
     "build": "npm run build --workspaces",
-    "check": "npm run check --workspaces"
+    "check": "npm run check --workspaces",
+    "start": "npm run start --workspace @ai2mhrig/server",
+    "start:lan": "npm run build && npm run start"
   },
   "workspaces": [
     "apps/*",

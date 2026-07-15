@@ -11,12 +11,16 @@
   },
   "dependencies": {
     "@ai2mhrig/shared": "^0.1.0",
+    "@dagrejs/dagre": "^3.0.0",
     "@vitejs/plugin-react": "latest",
-    "vite": "latest",
+    "@xyflow/react": "^12.11.2",
+    "lucide-react": "^1.24.0",
     "react": "latest",
-    "react-dom": "latest"
+    "react-dom": "latest",
+    "vite": "latest"
   },
   "devDependencies": {
+    "@types/dagre": "^0.7.54",
     "@types/react": "latest",
     "@types/react-dom": "latest"
   }

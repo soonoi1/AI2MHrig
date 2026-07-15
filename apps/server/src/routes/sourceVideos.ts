@@ -111,6 +111,10 @@ sourceVideosRouter.patch('/:assetId', async (req, res, next) => {
     const updated = await saveSourceVideo({
       ...asset,
       name: metadata.name ?? asset.name,
+      characterId: metadata.characterId ?? asset.characterId,
+      characterName: metadata.characterName ?? asset.characterName,
+      referenceImageId: metadata.referenceImageId ?? asset.referenceImageId,
+      stateTag: metadata.stateTag ?? asset.stateTag,
       actionName: metadata.actionName ?? asset.actionName,
       actionCategory: metadata.actionCategory ?? asset.actionCategory,
       tags: metadata.tags ?? asset.tags,

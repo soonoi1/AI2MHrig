@@ -32,6 +32,10 @@ export interface CreateJobRequest {
   prompt: string;
   negativePrompt?: string;
   character?: string;
+  characterId?: string;
+  characterName?: string;
+  referenceImageId?: string;
+  stateTag?: string;
   action?: string;
   expression?: string;
   camera?: string;
@@ -84,6 +88,10 @@ export interface HealthResponse {
 export interface SourceVideoAsset {
   id: string;
   name: string;
+  characterId?: string;
+  characterName?: string;
+  referenceImageId?: string;
+  stateTag?: string;
   sourceType: SourceVideoSourceType;
   provider?: VideoProviderId | 'manual';
   videoPath: string;
@@ -118,6 +126,10 @@ export interface SourceVideoAsset {
 
 export interface SourceVideoMetadataInput {
   name?: string;
+  characterId?: string;
+  characterName?: string;
+  referenceImageId?: string;
+  stateTag?: string;
   actionName?: string;
   actionCategory?: string;
   tags?: string[];
@@ -141,6 +153,8 @@ export interface SourceVideoResponse {
 export interface ReferenceImageAsset {
   id: string;
   name: string;
+  characterId: string;
+  characterName: string;
   sourceType: ReferenceImageSourceType;
   provider?: VideoProviderId | 'manual';
   imagePath: string;
@@ -177,6 +191,8 @@ export interface ReferenceImageAsset {
 
 export interface ReferenceImageMetadataInput {
   name?: string;
+  characterId?: string;
+  characterName?: string;
   shotType?: ReferenceImageShotType;
   ageGroup?: string;
   gender?: string;
@@ -268,6 +284,7 @@ export interface ProviderSettingsResponse {
 }
 
 export type ConversionMode = 'face' | 'body' | 'face_and_body';
+export type FaceMotionMode = 'face_only' | 'face_with_neck';
 export type ConversionStatus =
   | 'queued'
   | 'preparing'
@@ -286,6 +303,10 @@ export interface ConversionStep {
 export interface CreateConversionRequest {
   sourceVideoId: string;
   mode: ConversionMode;
+  faceMotionMode?: FaceMotionMode;
+  actionName?: string;
+  actionEnglishName?: string;
+  actionDescription?: string;
   ueEditorPath?: string;
   ueProjectPath?: string;
   targetFolder?: string;
@@ -314,7 +335,14 @@ export interface ConversionJob {
   sourceVideoName: string;
   sourceVideoPath: string;
   sourceVideoUrl: string;
+  characterId?: string;
+  characterName?: string;
+  stateTag?: string;
   mode: ConversionMode;
+  faceMotionMode: FaceMotionMode;
+  actionName: string;
+  actionEnglishName: string;
+  actionDescription: string;
   status: ConversionStatus;
   progress: number;
   ueEditorPath: string;
@@ -365,6 +393,9 @@ export type MotionAssetSource = 'conversion' | 'manual_upload';
 export interface MotionAsset {
   id: string;
   name: string;
+  characterId?: string;
+  characterName?: string;
+  stateTag?: string;
   englishName: string;
   motionType: MotionAssetType;
   format: MotionAssetFormat;

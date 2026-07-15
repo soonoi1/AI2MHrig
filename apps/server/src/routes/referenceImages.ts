@@ -145,6 +145,8 @@ referenceImagesRouter.patch('/:assetId', async (req, res, next) => {
     const updated = await saveReferenceImage({
       ...asset,
       name: metadata.name ?? asset.name,
+      characterId: metadata.characterId ?? asset.characterId,
+      characterName: metadata.characterName ?? asset.characterName,
       shotType: metadata.shotType ?? asset.shotType,
       ageGroup: metadata.ageGroup ?? asset.ageGroup,
       gender: metadata.gender ?? asset.gender,

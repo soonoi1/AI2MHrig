@@ -50,6 +50,10 @@ function parseBoolean(value: unknown, fallback = false) {
 export function parseMetadataInput(input: Record<string, unknown>): SourceVideoMetadataInput {
   return {
     name: typeof input.name === 'string' ? input.name.trim() : undefined,
+    characterId: typeof input.characterId === 'string' ? input.characterId.trim() : undefined,
+    characterName: typeof input.characterName === 'string' ? input.characterName.trim() : undefined,
+    referenceImageId: typeof input.referenceImageId === 'string' ? input.referenceImageId.trim() : undefined,
+    stateTag: typeof input.stateTag === 'string' ? input.stateTag.trim() : undefined,
     actionName: typeof input.actionName === 'string' ? input.actionName.trim() : undefined,
     actionCategory: typeof input.actionCategory === 'string' ? input.actionCategory.trim() : undefined,
     tags: normalizeList(input.tags),
@@ -110,6 +114,10 @@ function buildAsset(params: {
   return {
     id,
     name: params.metadata.name || actionName,
+    characterId: params.metadata.characterId,
+    characterName: params.metadata.characterName,
+    referenceImageId: params.metadata.referenceImageId,
+    stateTag: params.metadata.stateTag,
     sourceType: params.sourceType,
     provider: params.provider,
     videoPath: params.videoPath,
@@ -248,6 +256,10 @@ export async function registerGeneratedSourceVideo(params: {
   };
   const metadata: SourceVideoMetadataInput = {
     name: params.job.input.action || `生成素材 ${params.job.jobId}`,
+    characterId: params.job.input.characterId,
+    characterName: params.job.input.characterName || params.job.input.character,
+    referenceImageId: params.job.input.referenceImageId,
+    stateTag: params.job.input.stateTag || params.job.input.expression || params.job.input.action,
     actionName: params.job.input.action || `生成素材 ${params.job.jobId}`,
     actionCategory: categoryMap[params.job.input.outputMode],
     tags: [categoryTagMap[params.job.input.outputMode], providerTagMap[params.provider], '生成入库'],

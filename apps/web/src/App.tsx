@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ConversionCapabilitiesResponse,
   ConversionJob,
   ConversionMode,
+  FaceMotionMode,
   CreateConversionRequest,
   CreateJobRequest,
   GenerateReferenceImagesRequest,
@@ -23,10 +24,12 @@ import type {
   SourceVideoStatus,
   VideoProviderId
 } from '@ai2mhrig/shared';
+
 import {
   createConversion,
   createJob,
   deleteReferenceImage,
+  downloadMotionAssets,
   getConversionCapabilities,
   getConversionJob,
   getHealth,
@@ -55,6 +58,8 @@ import {
 import { videoPromptCategories, videoPromptPresets, type VideoPromptPreset } from './promptPresets';
 import './styles.css';
 
+const WorkflowCanvas = lazy(() => import('./WorkflowCanvas').then((module) => ({ default: module.WorkflowCanvas })));
+
 type PageKey =
   | 'dashboard'
   | 'referenceImages'
@@ -73,6 +78,9 @@ interface NavItem {
 
 type MetadataFormState = {
   name: string;
+  characterId: string;
+  characterName: string;
+  stateTag: string;
   actionName: string;
   actionCategory: string;
   tags: string;
@@ -86,6 +94,8 @@ type MetadataFormState = {
 
 type ReferenceImageFormState = {
   name: string;
+  characterId: string;
+  characterName: string;
   shotType: ReferenceImageShotType;
   ageGroup: string;
   gender: string;
@@ -223,6 +233,35 @@ const conversionModeLabels: Record<ConversionMode, string> = {
   body: '身体动作',
   face_and_body: '面部 + 身体'
 };
+
+const faceMotionModeOptions: Array<{ value: FaceMotionMode; label: string; description: string }> = [
+  {
+    value: 'face_only',
+    label: '仅面部，锁定头颈',
+    description: '只保留表情、眼睛和嘴部变化，不导出视频中的转头与脖子扭动，适合叠加到已有身体动画。'
+  },
+  {
+    value: 'face_with_neck',
+    label: '面部 + 头颈运动',
+    description: '保留表情以及视频中的抬头、低头和转头，适合完整复现原视频表演。'
+  }
+];
+
+function getFaceMotionModeLabel(mode?: FaceMotionMode) {
+  return faceMotionModeOptions.find((option) => option.value === (mode ?? 'face_with_neck'))?.label ?? '面部 + 头颈运动';
+}
+
+function defaultEnglishActionName(name: string) {
+  const rules: Array<[RegExp, string]> = [
+    [/蹲起/, 'Squat and Stand'],
+    [/眨眼/, 'Blink'],
+    [/点头/, 'Nod'],
+    [/挥手/, 'Wave'],
+    [/讲解|手势/, 'Presentation Gesture'],
+    [/待机/, 'Idle']
+  ];
+  return rules.find(([pattern]) => pattern.test(name))?.[1] ?? 'Converted Motion';
+}
 
 const motionAssetTypeLabels: Record<MotionAssetType, string> = {
   face: '面部动作',
@@ -914,6 +953,9 @@ const initialForm: CreateJobRequest = {
 
 const initialMetadata: MetadataFormState = {
   name: '',
+  characterId: '',
+  characterName: '',
+  stateTag: '中性待机',
   actionName: '',
   actionCategory: 'face',
   tags: '待机, 眨眼, 循环',
@@ -927,6 +969,8 @@ const initialMetadata: MetadataFormState = {
 
 const initialReferenceForm: ReferenceGenerateState = {
   name: '东亚女性 25岁 面部特写',
+  characterId: '',
+  characterName: '东亚女性 25岁',
   shotType: 'face',
   ageGroup: '25岁',
   gender: '女性',
@@ -980,6 +1024,9 @@ function absoluteMediaUrl(url?: string) {
 function metadataToInput(metadata: MetadataFormState): SourceVideoMetadataInput {
   return {
     name: metadata.name.trim() || undefined,
+    characterId: metadata.characterId.trim() || undefined,
+    characterName: metadata.characterName.trim() || undefined,
+    stateTag: metadata.stateTag.trim() || undefined,
     actionName: metadata.actionName.trim() || undefined,
     actionCategory: metadata.actionCategory.trim() || undefined,
     tags: splitList(metadata.tags),
@@ -995,6 +1042,9 @@ function metadataToInput(metadata: MetadataFormState): SourceVideoMetadataInput 
 function assetToMetadata(asset: SourceVideoAsset): MetadataFormState {
   return {
     name: displayName(asset.name),
+    characterId: asset.characterId ?? '',
+    characterName: asset.characterName ?? '',
+    stateTag: asset.stateTag ?? asset.emotion ?? '',
     actionName: displayName(asset.actionName),
     actionCategory: normalizeActionCategory(asset.actionCategory),
     tags: asset.tags.map(displayTag).join(', '),
@@ -1010,6 +1060,8 @@ function assetToMetadata(asset: SourceVideoAsset): MetadataFormState {
 function referenceFormToMetadata(form: ReferenceImageFormState): ReferenceImageMetadataInput {
   return {
     name: form.name.trim() || undefined,
+    characterId: form.characterId.trim() || undefined,
+    characterName: form.characterName.trim() || form.name.trim() || undefined,
     shotType: form.shotType,
     ageGroup: form.ageGroup.trim() || undefined,
     gender: form.gender.trim() || undefined,
@@ -1034,6 +1086,8 @@ function referenceFormToMetadata(form: ReferenceImageFormState): ReferenceImageM
 function referenceAssetToForm(asset: ReferenceImageAsset): ReferenceImageFormState {
   return {
     name: asset.name,
+    characterId: asset.characterId,
+    characterName: asset.characterName,
     shotType: asset.shotType,
     ageGroup: asset.ageGroup,
     gender: asset.gender,
@@ -1411,8 +1465,14 @@ function ZoomableImagePreview({ src, alt }: { src: string; alt: string }) {
 
   useEffect(() => () => resizeCleanupRef.current?.(), []);
 
-  function updateScale(nextScale: number) {
+  function updateScale(nextScale: number, anchor?: { x: number; y: number }) {
     const normalized = Math.min(5, Math.max(0.25, Number(nextScale.toFixed(2))));
+    if (anchor && scale !== normalized && scale > 0) {
+      setPosition((currentPosition) => ({
+        x: anchor.x - ((anchor.x - currentPosition.x) * normalized) / scale,
+        y: anchor.y - ((anchor.y - currentPosition.y) * normalized) / scale
+      }));
+    }
     setScale(normalized);
     if (normalized <= 1) {
       setPosition({ x: 0, y: 0 });
@@ -1422,7 +1482,12 @@ function ZoomableImagePreview({ src, alt }: { src: string; alt: string }) {
   function handleWheel(event: React.WheelEvent<HTMLDivElement>) {
     event.preventDefault();
     event.stopPropagation();
-    updateScale(scale + (event.deltaY < 0 ? 0.2 : -0.2));
+    const rect = event.currentTarget.getBoundingClientRect();
+    const anchor = {
+      x: event.clientX - (rect.left + rect.width / 2),
+      y: event.clientY - (rect.top + rect.height / 2)
+    };
+    updateScale(scale + (event.deltaY < 0 ? 0.2 : -0.2), anchor);
   }
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -1613,6 +1678,9 @@ function PromptPresetLibrary({ onApply }: { onApply: (preset: VideoPromptPreset)
 
 export default function App() {
   const [activePage, setActivePage] = useState<PageKey>('dashboard');
+  const [workspaceMode, setWorkspaceMode] = useState<'standard' | 'nodes'>(() =>
+    window.localStorage.getItem('ai2mhrig-workspace-mode') === 'nodes' ? 'nodes' : 'standard'
+  );
   const [form, setForm] = useState<CreateJobRequest>(initialForm);
   const [image, setImage] = useState<File | null>(null);
   const [preview, setPreview] = useState<string>('');
@@ -1633,6 +1701,31 @@ export default function App() {
   const [provider, setProvider] = useState<string>('loading');
   const [providerSettings, setProviderSettings] = useState<ProviderSettings | null>(null);
   const [providerMessage, setProviderMessage] = useState('');
+  const [characterFilter, setCharacterFilter] = useState('all');
+  const [stateFilter, setStateFilter] = useState('all');
+
+  const characterOptions = useMemo(() => {
+    const values = new Map<string, string>();
+    referenceImages.forEach((asset) => values.set(asset.characterId || asset.id, asset.characterName || asset.name));
+    sourceVideos.forEach((asset) => asset.characterId && values.set(asset.characterId, asset.characterName || '未命名角色'));
+    motionAssets.forEach((asset) => asset.characterId && values.set(asset.characterId, asset.characterName || '未命名角色'));
+    return Array.from(values, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  }, [motionAssets, referenceImages, sourceVideos]);
+  const stateOptions = useMemo(() => Array.from(new Set([
+    ...sourceVideos.filter((asset) => characterFilter === 'all' || asset.characterId === characterFilter).map((asset) => asset.stateTag || asset.emotion || asset.actionName),
+    ...motionAssets.filter((asset) => characterFilter === 'all' || asset.characterId === characterFilter).map((asset) => asset.stateTag)
+  ].filter((value): value is string => Boolean(value)))).sort((a, b) => a.localeCompare(b, 'zh-CN')), [characterFilter, motionAssets, sourceVideos]);
+  const visibleReferenceImages = useMemo(() => referenceImages.filter((asset) => characterFilter === 'all' || (asset.characterId || asset.id) === characterFilter), [characterFilter, referenceImages]);
+  const visibleSourceVideos = useMemo(() => sourceVideos.filter((asset) => {
+    const characterMatches = characterFilter === 'all' || asset.characterId === characterFilter;
+    const stateMatches = stateFilter === 'all' || (asset.stateTag || asset.emotion || asset.actionName) === stateFilter;
+    return characterMatches && stateMatches;
+  }), [characterFilter, sourceVideos, stateFilter]);
+  const visibleMotionAssets = useMemo(() => motionAssets.filter((asset) => {
+    const characterMatches = characterFilter === 'all' || asset.characterId === characterFilter;
+    const stateMatches = stateFilter === 'all' || asset.stateTag === stateFilter;
+    return characterMatches && stateMatches;
+  }), [characterFilter, motionAssets, stateFilter]);
 
   const activeJob = useMemo(
     () => jobs.find((job) => job.jobId === activeJobId) ?? jobs[0],
@@ -1643,16 +1736,16 @@ export default function App() {
     [activeConversionId, conversionJobs]
   );
   const selectedAsset = useMemo(
-    () => sourceVideos.find((asset) => asset.id === selectedAssetId) ?? sourceVideos[0],
-    [selectedAssetId, sourceVideos]
+    () => visibleSourceVideos.find((asset) => asset.id === selectedAssetId) ?? visibleSourceVideos[0],
+    [selectedAssetId, visibleSourceVideos]
   );
   const selectedReferenceImage = useMemo(
-    () => referenceImages.find((asset) => asset.id === selectedReferenceImageId) ?? referenceImages[0],
-    [referenceImages, selectedReferenceImageId]
+    () => visibleReferenceImages.find((asset) => asset.id === selectedReferenceImageId) ?? visibleReferenceImages[0],
+    [selectedReferenceImageId, visibleReferenceImages]
   );
   const selectedMotionAsset = useMemo(
-    () => motionAssets.find((asset) => asset.id === selectedMotionAssetId) ?? motionAssets[0],
-    [motionAssets, selectedMotionAssetId]
+    () => visibleMotionAssets.find((asset) => asset.id === selectedMotionAssetId) ?? visibleMotionAssets[0],
+    [selectedMotionAssetId, visibleMotionAssets]
   );
 
   const runningJobs = jobs.filter((job) => ['pending', 'generating_video', 'converting_ue'].includes(job.status));
@@ -1668,6 +1761,10 @@ export default function App() {
   useEffect(() => {
     void refreshAll();
   }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem('ai2mhrig-workspace-mode', workspaceMode);
+  }, [workspaceMode]);
 
   useEffect(() => {
     if (!activeJob || !['pending', 'generating_video', 'converting_ue'].includes(activeJob.status)) {
@@ -1807,6 +1904,10 @@ export default function App() {
       prompt: buildVideoPromptFromReference(asset),
       negativePrompt: '镜头切换，镜头缩放，大幅转头，张嘴说话，夸张表情，运动模糊，身份漂移，背景变化，多人出现，手指变形',
       character: `${asset.ageGroup} ${asset.ethnicity} ${asset.gender}，${asset.skinTone}，${asset.hairStyle}`,
+      characterId: asset.characterId || asset.id,
+      characterName: asset.characterName || asset.name,
+      referenceImageId: asset.id,
+      stateTag: asset.shotType === 'full_body' ? '全身待机' : '中性待机',
       action: asset.shotType === 'full_body' ? '全身站姿待机循环' : '中性待机眨眼循环',
       expression: '中性平静',
       camera: asset.camera,
@@ -1868,7 +1969,7 @@ export default function App() {
   }
 
   return (
-    <main className="studio-shell">
+    <main className={workspaceMode === 'nodes' ? 'studio-shell nodes-mode' : 'studio-shell'}>
       <aside className="sidebar">
         <div className="brand-block">
           <span className="brand-mark">AI</span>
@@ -1884,7 +1985,10 @@ export default function App() {
               key={item.key}
               type="button"
               className={activePage === item.key ? 'nav-item active' : 'nav-item'}
-              onClick={() => setActivePage(item.key)}
+              onClick={() => {
+                setActivePage(item.key);
+                setWorkspaceMode('standard');
+              }}
             >
               <span>{item.label}</span>
               <small>{item.description}</small>
@@ -1902,7 +2006,18 @@ export default function App() {
         <header className="topbar">
           <div>
             <p className="eyebrow">本地优先的数字人动作素材生产线</p>
-            <h1>{navItems.find((item) => item.key === activePage)?.label}</h1>
+            <h1>{workspaceMode === 'nodes' ? '节点工作流' : navItems.find((item) => item.key === activePage)?.label}</h1>
+          </div>
+          <div className="topbar-center">
+            <div className="workspace-mode-tabs" aria-label="工作台显示方式">
+              <button className={workspaceMode === 'standard' ? 'active' : ''} onClick={() => setWorkspaceMode('standard')} type="button">标准工作台</button>
+              <button className={workspaceMode === 'nodes' ? 'active' : ''} onClick={() => setWorkspaceMode('nodes')} type="button">节点工作流</button>
+            </div>
+            <div className="global-asset-filters" aria-label="角色和状态筛选">
+              <label><span>角色</span><select value={characterFilter} onChange={(event) => { setCharacterFilter(event.target.value); setStateFilter('all'); }}><option value="all">全部角色</option>{characterOptions.map((character) => <option key={character.id} value={character.id}>{character.name}</option>)}</select></label>
+              <label><span>情绪 / 状态</span><select value={stateFilter} onChange={(event) => setStateFilter(event.target.value)}><option value="all">全部状态</option>{stateOptions.map((state) => <option key={state} value={state}>{state}</option>)}</select></label>
+              {(characterFilter !== 'all' || stateFilter !== 'all') && <button className="filter-clear-button" onClick={() => { setCharacterFilter('all'); setStateFilter('all'); }} type="button">清除筛选</button>}
+            </div>
           </div>
           <div className="topbar-actions">
             <button type="button" className="ghost-button" onClick={() => void refreshAll()}>
@@ -1914,6 +2029,23 @@ export default function App() {
           </div>
         </header>
 
+        {workspaceMode === 'nodes' ? (
+          <Suspense fallback={<div className="panel workflow-loading">正在加载节点画布...</div>}>
+            <WorkflowCanvas
+            metrics={{
+              referenceImages: visibleReferenceImages.length,
+              sourceVideos: visibleSourceVideos.length,
+              conversions: conversionJobs.length,
+              motionAssets: visibleMotionAssets.length
+            }}
+            referenceImages={visibleReferenceImages}
+            sourceVideos={visibleSourceVideos}
+            motionAssets={visibleMotionAssets}
+            providerSettings={providerSettings}
+            onDataChanged={refreshAll}
+            />
+          </Suspense>
+        ) : <>
         {activePage === 'dashboard' && (
           <Dashboard
             referenceImages={referenceImages.length}
@@ -1930,7 +2062,7 @@ export default function App() {
 
         {activePage === 'referenceImages' && (
           <ReferenceImagesPage
-            assets={referenceImages}
+            assets={visibleReferenceImages}
             providerSettings={providerSettings}
             selectedAsset={selectedReferenceImage}
             onAssetSelect={setSelectedReferenceImageId}
@@ -1964,7 +2096,7 @@ export default function App() {
             isSubmitting={isSubmitting}
             jobs={jobs}
             providerSettings={providerSettings}
-            sourceVideos={sourceVideos}
+            sourceVideos={visibleSourceVideos}
             onImageChange={handleImageChange}
             onJobSelect={setActiveJobId}
             onSubmit={handleSubmit}
@@ -1977,7 +2109,7 @@ export default function App() {
 
         {activePage === 'sourceVideos' && (
           <SourceVideosPage
-            assets={sourceVideos}
+            assets={visibleSourceVideos}
             conversionJobs={conversionJobs}
             selectedAsset={selectedAsset}
             onAssetSelect={setSelectedAssetId}
@@ -1999,7 +2131,7 @@ export default function App() {
         {activePage === 'conversionQueue' && (
           <ConversionQueuePage
             activeJob={activeConversion}
-            assets={sourceVideos}
+            assets={visibleSourceVideos}
             capabilities={conversionCapabilities}
             jobs={conversionJobs}
             selectedSourceId={conversionSourceId || selectedAsset?.id || ''}
@@ -2016,7 +2148,7 @@ export default function App() {
         )}
         {activePage === 'motionAssets' && (
           <MotionAssetsPage
-            assets={motionAssets}
+            assets={visibleMotionAssets}
             selectedAsset={selectedMotionAsset}
             onAssetImported={(asset) => {
               setMotionAssets((current) => [asset, ...current]);
@@ -2038,6 +2170,7 @@ export default function App() {
             onSave={handleSaveProviderSettings}
           />
         )}
+        </>}
       </section>
     </main>
   );
@@ -2180,6 +2313,7 @@ function ImageToVideoPanel(props: {
   const estimatedCost = getResolutionCost(selectedModel, selectedResolution);
   const ratioOptions = selectedProvider === 'jimeng' ? ['跟随输入图片'] : ['16:9', '9:16', '1:1', '4:3', '3:4'];
   const selectedAspectRatio = ratioOptions.includes(props.form.aspectRatio || '') ? props.form.aspectRatio! : ratioOptions[0];
+  const [cropMessage, setCropMessage] = useState('');
 
   function syncModelSettings(provider: VideoProviderId, model: VideoModelOption, resolution: string = model.defaultResolution, duration = model.duration.default) {
     const safeResolution = normalizeResolutionForModel(resolution, model);
@@ -2298,6 +2432,73 @@ function ImageToVideoPanel(props: {
     }
   }
 
+  async function cropImageToSelectedRatio() {
+    if (!props.imagePreview || selectedAspectRatio === '跟随输入图片') {
+      setCropMessage('当前平台会跟随输入图片比例，不需要裁切。');
+      return;
+    }
+
+    const [widthText, heightText] = selectedAspectRatio.split(':');
+    const targetRatio = Number(widthText) / Number(heightText);
+    if (!Number.isFinite(targetRatio) || targetRatio <= 0) {
+      setCropMessage('当前比例无法计算，请重新选择视频比例。');
+      return;
+    }
+
+    setCropMessage('正在按比例裁切参考图...');
+    try {
+      const image = new Image();
+      image.decoding = 'async';
+      image.src = props.imagePreview;
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error('参考图读取失败，请重新选择图片。'));
+      });
+
+      const sourceWidth = image.naturalWidth;
+      const sourceHeight = image.naturalHeight;
+      if (!sourceWidth || !sourceHeight) {
+        throw new Error('无法读取参考图尺寸。');
+      }
+
+      const sourceRatio = sourceWidth / sourceHeight;
+      let cropWidth = sourceWidth;
+      let cropHeight = sourceHeight;
+      let offsetX = 0;
+      let offsetY = 0;
+      if (sourceRatio > targetRatio) {
+        cropWidth = Math.round(sourceHeight * targetRatio);
+        offsetX = Math.round((sourceWidth - cropWidth) / 2);
+      } else if (sourceRatio < targetRatio) {
+        cropHeight = Math.round(sourceWidth / targetRatio);
+        offsetY = Math.round((sourceHeight - cropHeight) / 2);
+      }
+
+      if (cropWidth === sourceWidth && cropHeight === sourceHeight) {
+        setCropMessage(`原图已经接近 ${selectedAspectRatio}，无需裁切。`);
+        return;
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = cropWidth;
+      canvas.height = cropHeight;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        throw new Error('当前浏览器不支持图片裁切。');
+      }
+      context.drawImage(image, offsetX, offsetY, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) {
+        throw new Error('裁切图片生成失败。');
+      }
+
+      props.onImageChange(new File([blob], `reference-cropped-${selectedAspectRatio.replace(':', 'x')}.png`, { type: 'image/png' }));
+      setCropMessage(`已裁切为 ${selectedAspectRatio}，可以继续生成视频。`);
+    } catch (error) {
+      setCropMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function applyPromptPreset(preset: VideoPromptPreset) {
     props.updateForm('prompt', preset.prompt.replace('约 4 秒', `约 ${props.form.duration} 秒`));
     props.updateForm('negativePrompt', preset.negativePrompt);
@@ -2331,6 +2532,25 @@ function ImageToVideoPanel(props: {
               {props.imagePreview ? '更换图片' : '选择图片'}
               <input type="file" accept="image/*" onChange={(event) => props.onImageChange(event.target.files?.[0] ?? null)} />
             </label>
+          </div>
+          <div className="image-crop-tools">
+            <div>
+              <strong>参考图比例处理</strong>
+              <small>
+                {selectedAspectRatio === '跟随输入图片'
+                  ? '当前平台会跟随输入图片比例。'
+                  : `当前选择 ${selectedAspectRatio}，点击后会进行居中自动裁切。`}
+              </small>
+            </div>
+            <button
+              className="ghost-button"
+              disabled={!props.imagePreview || selectedAspectRatio === '跟随输入图片'}
+              onClick={() => void cropImageToSelectedRatio()}
+              type="button"
+            >
+              {selectedAspectRatio === '跟随输入图片' ? '无需裁切' : `自动裁切为 ${selectedAspectRatio}`}
+            </button>
+            {cropMessage && <p className="notice-text">{cropMessage}</p>}
           </div>
         </div>
       </details>
@@ -2396,6 +2616,14 @@ function ImageToVideoPanel(props: {
       </div>
 
       <div className="two-col">
+        <label>
+          角色名称
+          <input value={props.form.characterName ?? ''} onChange={(event) => props.updateForm('characterName', event.target.value)} placeholder="从人物图片自动继承" />
+        </label>
+        <label>
+          状态分类
+          <input value={props.form.stateTag ?? ''} onChange={(event) => props.updateForm('stateTag', event.target.value)} placeholder="例如：思考、待机、开心回应" />
+        </label>
         <label>
           动作模板
           <select value={props.form.action ?? actionPresetOptions[0]} onChange={(event) => props.updateForm('action', event.target.value)}>
@@ -2603,6 +2831,18 @@ function MetadataForm({ metadata, onChange }: { metadata: MetadataFormState; onC
 
   return (
     <div className="metadata-grid">
+      <label>
+        角色名称
+        <input value={metadata.characterName} onChange={(event) => update('characterName', event.target.value)} placeholder="例如：林晓" />
+      </label>
+      <label>
+        角色归档编号
+        <input value={metadata.characterId} onChange={(event) => update('characterId', event.target.value)} placeholder="从人物图片自动继承" />
+      </label>
+      <label>
+        状态分类
+        <input value={metadata.stateTag} onChange={(event) => update('stateTag', event.target.value)} placeholder="例如：思考、待机、开心回应" />
+      </label>
       <label>
         素材名称
         <input value={metadata.name} onChange={(event) => update('name', event.target.value)} placeholder="例如：正脸眨眼待机" />
@@ -3055,6 +3295,7 @@ function ReferenceImagesPage({
                   </span>
                   <span className="asset-card-body">
                     <strong>{asset.name}</strong>
+                    <small className="asset-character-name">角色：{asset.characterName || asset.name}</small>
                     <small className="asset-meta-line">
                       <span>{asset.ageGroup}</span>
                       <span>{asset.ethnicity}</span>
@@ -3165,6 +3406,7 @@ function ReferenceGeneratorPanel({
 
   async function handleGenerate() {
     const queueId = addQueueItem(form.name || '人物镜头图', safeCount);
+    const characterId = form.characterId.trim() || `character_${Date.now().toString(36)}`;
     setIsGenerating(true);
     setError('');
     setMessage('正在调用 LibTV 生成图片...');
@@ -3172,12 +3414,14 @@ function ReferenceGeneratorPanel({
     try {
       const payload = await generateReferenceImages(referenceFormToGenerateRequest({
         ...form,
+        characterId,
         quality: safeQuality,
         resolution: safeResolution,
         ratio: safeRatio,
         count: safeCount
       }));
       onAssetsCreated(payload.assets);
+      setForm((current) => ({ ...current, characterId }));
       setMessage(`已生成 ${payload.assets.length} 张人物镜头图。${payload.logs.at(-1) ?? ''}`);
       updateQueueItem(queueId, { status: 'completed', message: `已生成 ${payload.assets.length} 张图片` });
     } catch (generateError) {
@@ -3208,6 +3452,8 @@ function ReferenceGeneratorPanel({
         const request = referenceFormToGenerateRequest({
           ...form,
           ...preset,
+          characterId: `character_${Date.now().toString(36)}_${created.length}`,
+          characterName: preset.name,
           prompt: '',
           quality: safeQuality,
           resolution: safeResolution,
@@ -3491,6 +3737,14 @@ function ReferenceMetadataFields({
 
   return (
     <div className="metadata-grid reference-metadata-grid">
+      <label>
+        角色名称
+        <input value={metadata.characterName} onChange={(event) => update('characterName', event.target.value)} placeholder="例如：林晓" />
+      </label>
+      <label>
+        角色归档编号
+        <input value={metadata.characterId} onChange={(event) => update('characterId', event.target.value)} placeholder="留空时自动使用图片编号" />
+      </label>
       <label>
         图片名称
         <input value={metadata.name} onChange={(event) => update('name', event.target.value)} />
@@ -3886,6 +4140,8 @@ function SourceVideosPage({
                     <span className="asset-card-body">
                       <strong>{displayName(asset.name)}</strong>
                       <small className="asset-meta-line">
+                        <span>{asset.characterName || '未归类角色'}</span>
+                        <span>{asset.stateTag || '未分类状态'}</span>
                         <span>{getActionCategoryLabel(asset.actionCategory)}</span>
                         <span className="emotion-badge compact" style={{ ['--emotion-color' as string]: asset.emotionColor ?? getEmotionColor(asset.emotion ? displayTag(asset.emotion) : '中性') }}>
                           {asset.emotion ? displayTag(asset.emotion) : '未填情绪'}
@@ -4075,6 +4331,10 @@ function ConversionQueuePage({
   const [form, setForm] = useState<CreateConversionRequest>({
     sourceVideoId: selectedSourceId,
     mode: conversionModeFromAsset(selectedSource),
+    faceMotionMode: 'face_only',
+    actionName: selectedSource?.actionName || selectedSource?.name || '',
+    actionEnglishName: defaultEnglishActionName(selectedSource?.actionName || selectedSource?.name || ''),
+    actionDescription: selectedSource?.notes || '用于 MetaHuman 骨骼驱动的动作资产。',
     bodyHeight: 170,
     enableFootLocking: true
   });
@@ -4088,7 +4348,10 @@ function ConversionQueuePage({
     setForm((current) => ({
       ...current,
       sourceVideoId: selectedSource.id,
-      mode: conversionModeFromAsset(selectedSource)
+      mode: conversionModeFromAsset(selectedSource),
+      actionName: selectedSource.actionName || selectedSource.name,
+      actionEnglishName: defaultEnglishActionName(selectedSource.actionName || selectedSource.name),
+      actionDescription: selectedSource.notes || '用于 MetaHuman 骨骼驱动的动作资产。'
     }));
   }, [selectedSource?.id]);
 
@@ -4218,6 +4481,29 @@ function ConversionQueuePage({
                 <small>面部与身体是两套解算结果；选择“面部 + 身体”会分别导出两份骨骼动画。</small>
               </fieldset>
 
+              {form.mode !== 'body' && (
+                <fieldset className="face-motion-settings">
+                  <legend>面部与头颈融合方式</legend>
+                  <div className="face-motion-mode-list">
+                    {faceMotionModeOptions.map((option) => (
+                      <label className={form.faceMotionMode === option.value ? 'active' : ''} key={option.value}>
+                        <input
+                          checked={form.faceMotionMode === option.value}
+                          name="faceMotionMode"
+                          onChange={() => setForm((current) => ({ ...current, faceMotionMode: option.value }))}
+                          type="radio"
+                        />
+                        <span>
+                          <strong>{option.label}</strong>
+                          <small>{option.description}</small>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <small>仅面部模式使用 UE 的“关闭头部运动”导出能力，不会改动模型原有的蒙皮权重。</small>
+                </fieldset>
+              )}
+
               {form.mode !== 'face' && (
                 <div className="body-settings">
                   <label>
@@ -4247,6 +4533,36 @@ function ConversionQueuePage({
                   )}
                 </div>
               )}
+
+              <div className="conversion-naming-fields">
+                <label>
+                  <span>中文动作名</span>
+                  <input
+                    value={form.actionName ?? ''}
+                    onChange={(event) => setForm((current) => ({ ...current, actionName: event.target.value }))}
+                    placeholder="例如：自然蹲起"
+                  />
+                  <small>会用于动作资产名称和导出的文件名。</small>
+                </label>
+                <label>
+                  <span>英文动作名</span>
+                  <input
+                    value={form.actionEnglishName ?? ''}
+                    onChange={(event) => setForm((current) => ({ ...current, actionEnglishName: event.target.value }))}
+                    placeholder="例如：Natural Squat"
+                  />
+                </label>
+                <label className="conversion-description-field">
+                  <span>动作简介</span>
+                  <textarea
+                    value={form.actionDescription ?? ''}
+                    onChange={(event) => setForm((current) => ({ ...current, actionDescription: event.target.value }))}
+                    placeholder="例如：人物从自然站立缓慢蹲下，再回到站立，适合身体动作驱动。"
+                    rows={2}
+                  />
+                  <small>会显示在动作资产详情中，方便之后挑选和导入 UE。</small>
+                </label>
+              </div>
 
               <div className="conversion-action-row">
                 <button className="primary-button" disabled={submitting || !selectedSource} onClick={() => void handleCreate()} type="button">
@@ -4305,7 +4621,7 @@ function ConversionQueuePage({
                 <span className="stage-dot" />
                 <span>
                   <strong>{displayName(job.sourceVideoName)}</strong>
-                  <small>{conversionModeLabels[job.mode]} · {new Date(job.createdAt).toLocaleString()}</small>
+                  <small>{conversionModeLabels[job.mode]}{job.mode !== 'body' ? ` · ${getFaceMotionModeLabel(job.faceMotionMode)}` : ''} · {new Date(job.createdAt).toLocaleString()}</small>
                   {job.status === 'failed' && job.error && <small className="conversion-list-error">失败原因：{job.error}</small>}
                   <span className="mini-progress"><i style={{ width: `${job.progress}%` }} /></span>
                 </span>
@@ -4322,7 +4638,7 @@ function ConversionQueuePage({
               <div className="panel-title compact-title">
                 <div>
                   <h2>任务详情</h2>
-                  <p>{displayName(activeJob.sourceVideoName)} · {conversionModeLabels[activeJob.mode]}</p>
+                  <p>{displayName(activeJob.sourceVideoName)} · {conversionModeLabels[activeJob.mode]}{activeJob.mode !== 'body' ? ` · ${getFaceMotionModeLabel(activeJob.faceMotionMode)}` : ''}</p>
                 </div>
                 <span className={`conversion-status ${activeJob.status}`}>{conversionStatusLabels[activeJob.status]}</span>
               </div>
@@ -4420,6 +4736,9 @@ function MotionAssetsPage({
   const [previewVideo, setPreviewVideo] = useState<File | null>(null);
   const [motionType, setMotionType] = useState<MotionAssetType>('body');
   const [notes, setNotes] = useState('');
+  const [characterName, setCharacterName] = useState('');
+  const [characterId, setCharacterId] = useState('');
+  const [stateTag, setStateTag] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [cardWidth, setCardWidth] = useState(() => {
@@ -4429,6 +4748,7 @@ function MotionAssetsPage({
   const [detailOpen, setDetailOpen] = useState(true);
   const [openingFolderId, setOpeningFolderId] = useState('');
   const [folderMessage, setFolderMessage] = useState('');
+  const [isDownloading, setIsDownloading] = useState(false);
 
   useEffect(() => {
     window.localStorage.setItem('motion-asset-card-width', String(cardWidth));
@@ -4440,7 +4760,7 @@ function MotionAssetsPage({
       || (filter === 'manual' && asset.source === 'manual_upload')
       || (filter === 'uasset' && asset.format === 'uasset');
     const query = search.trim().toLowerCase();
-    const searchMatches = !query || [asset.name, asset.englishName, asset.fileName, asset.sourceVideoName, asset.notes]
+    const searchMatches = !query || [asset.name, asset.englishName, asset.fileName, asset.sourceVideoName, asset.characterName, asset.stateTag, asset.notes]
       .filter(Boolean)
       .some((value) => String(value).toLowerCase().includes(query));
     return filterMatches && searchMatches;
@@ -4455,13 +4775,16 @@ function MotionAssetsPage({
     setSubmitting(true);
     setMessage('');
     try {
-      const asset = await uploadMotionAsset({ file, name, englishName, motionType, notes, previewVideo });
+      const asset = await uploadMotionAsset({ file, name, englishName, motionType, notes, previewVideo, characterId, characterName, stateTag });
       onAssetImported(asset);
       setFile(null);
       setName('');
       setEnglishName('');
       setPreviewVideo(null);
       setNotes('');
+      setCharacterName('');
+      setCharacterId('');
+      setStateTag('');
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
@@ -4499,6 +4822,26 @@ function MotionAssetsPage({
       setFolderMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setOpeningFolderId('');
+    }
+  }
+
+  async function handleBatchDownload() {
+    if (!filteredAssets.length) return;
+    setIsDownloading(true);
+    setFolderMessage(`正在打包 ${filteredAssets.length} 个骨骼资产...`);
+    try {
+      const blob = await downloadMotionAssets(filteredAssets.map((asset) => asset.id));
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `AI2MHrig_骨骼资产_${new Date().toISOString().slice(0, 10)}.zip`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setFolderMessage(`已下载 ${filteredAssets.length} 个骨骼资产；压缩包按角色和状态分文件夹。`);
+    } catch (error) {
+      setFolderMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsDownloading(false);
     }
   }
 
@@ -4558,6 +4901,18 @@ function MotionAssetsPage({
                   <option key={value} value={value}>{label}</option>
                 ))}
               </select>
+            </label>
+            <label>
+              <span>角色名称</span>
+              <input value={characterName} onChange={(event) => setCharacterName(event.target.value)} placeholder="例如：林晓" />
+            </label>
+            <label>
+              <span>角色归档编号</span>
+              <input value={characterId} onChange={(event) => setCharacterId(event.target.value)} placeholder="与人物图片一致" />
+            </label>
+            <label>
+              <span>状态分类</span>
+              <input value={stateTag} onChange={(event) => setStateTag(event.target.value)} placeholder="例如：思考、待机" />
             </label>
             <label className="motion-preview-file-field">
               <span>动作预览视频（可选）</span>
@@ -4632,6 +4987,9 @@ function MotionAssetsPage({
               <button className="ghost-button" onClick={() => setDetailOpen((current) => !current)} type="button">
                 {detailOpen ? '收起资产详情' : '展开资产详情'}
               </button>
+              <button className="primary-button compact" disabled={!filteredAssets.length || isDownloading} onClick={() => void handleBatchDownload()} type="button">
+                {isDownloading ? '正在打包' : `批量下载当前结果（${filteredAssets.length}）`}
+              </button>
             </div>
           </div>
 
@@ -4662,6 +5020,7 @@ function MotionAssetsPage({
                     <strong>{asset.name}</strong>
                     <small className="motion-english-name">{asset.englishName}</small>
                     <span>{motionAssetTypeLabels[asset.motionType]} · {motionAssetSourceLabels[asset.source]}</span>
+                    <span>{asset.characterName || '未归类角色'} · {asset.stateTag || '未分类状态'}</span>
                     <span>{formatMotionAssetSize(asset.fileSize)} · {new Date(asset.createdAt).toLocaleDateString()}</span>
                   </span>
                 </button>

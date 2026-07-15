@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { Router } from 'express';
 import multer from 'multer';
+import { ZipArchive } from 'archiver';
 import type { MotionAssetType } from '@ai2mhrig/shared';
 import { config } from '../config.js';
 import {
@@ -35,6 +36,45 @@ motionAssetsRouter.get('/', async (_req, res, next) => {
   }
 });
 
+motionAssetsRouter.post('/batch-download', async (req, res, next) => {
+  try {
+    const requestedIds = Array.isArray(req.body?.assetIds) ? req.body.assetIds.map(String) : [];
+    if (!requestedIds.length) {
+      res.status(400).json({ error: '请至少选择一个骨骼资产。' });
+      return;
+    }
+    const requested = new Set(requestedIds);
+    const assets = (await listMotionAssets()).filter((asset) => requested.has(asset.id) && asset.available);
+    if (!assets.length) {
+      res.status(404).json({ error: '所选资产中没有可下载的骨骼文件。' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="AI2MHrig-motion-assets.zip"');
+    const archive = new ZipArchive({ zlib: { level: 6 } });
+    archive.on('error', next);
+    archive.pipe(res);
+    assets.forEach((asset) => {
+      const folder = [asset.characterName || '未归类角色', asset.stateTag || '未分类状态']
+        .map((value) => value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'))
+        .join('/');
+      archive.file(asset.filePath, { name: `${folder}/${asset.fileName}` });
+    });
+    archive.append(JSON.stringify(assets.map((asset) => ({
+      角色: asset.characterName || '未归类角色',
+      状态: asset.stateTag || '未分类状态',
+      中文动作名: asset.name,
+      英文动作名: asset.englishName,
+      文件名: asset.fileName,
+      动作简介: asset.notes || ''
+    })), null, 2), { name: '资产清单.json' });
+    await archive.finalize();
+  } catch (error) {
+    next(error);
+  }
+});
+
 motionAssetsRouter.post('/upload', upload.fields([
   { name: 'skeletonFile', maxCount: 1 },
   { name: 'previewVideo', maxCount: 1 }
@@ -56,6 +96,9 @@ motionAssetsRouter.post('/upload', upload.fields([
       englishName: String(req.body.englishName ?? ''),
       motionType: validTypes.includes(requestedType) ? requestedType : 'unknown',
       notes: String(req.body.notes ?? ''),
+      characterId: String(req.body.characterId ?? ''),
+      characterName: String(req.body.characterName ?? ''),
+      stateTag: String(req.body.stateTag ?? ''),
       previewTempPath: previewVideo?.path,
       previewOriginalName: previewVideo?.originalname
     });

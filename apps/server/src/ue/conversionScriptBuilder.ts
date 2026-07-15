@@ -1,5 +1,6 @@
 export interface UnrealConversionScriptParams {
   mode: 'face' | 'body' | 'face_and_body';
+  faceMotionMode: 'face_only' | 'face_with_neck';
   framesDirectory: string;
   resultPath: string;
   scriptLogPath: string;
@@ -34,6 +35,7 @@ import traceback
 import unreal
 
 MODE = ${pyString(params.mode)}
+FACE_MOTION_MODE = ${pyString(params.faceMotionMode)}
 FRAMES_DIR = ${pyString(params.framesDirectory)}
 RESULT_PATH = ${pyString(params.resultPath)}
 SCRIPT_LOG_PATH = ${pyString(params.scriptLogPath)}
@@ -111,7 +113,7 @@ def export_animation(performance, name, export_face, export_body):
     settings.show_export_dialog = False
     settings.package_path = ASSET_DIR
     settings.asset_name = name
-    settings.enable_head_movement = True
+    settings.enable_head_movement = (not export_face) or FACE_MOTION_MODE == "face_with_neck"
     settings.export_range = unreal.PerformanceExportRange.WHOLE_SEQUENCE
     settings.export_face = export_face
     if hasattr(settings, "export_body"):

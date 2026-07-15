@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
+import os from 'node:os';
 import { config } from './config.js';
 import { initStorage } from './services/jobStore.js';
 import { jobsRouter } from './routes/jobs.js';
@@ -46,7 +47,22 @@ app.use((error: unknown, _req: express.Request, res: express.Response, _next: ex
   res.status(500).json({ error: message });
 });
 
-app.listen(config.port, () => {
+const server = app.listen(config.port, config.host, () => {
+  const networkAddresses = Object.values(os.networkInterfaces())
+    .flatMap((items) => items ?? [])
+    .filter((item) => item.family === 'IPv4' && !item.internal)
+    .map((item) => `http://${item.address}:${config.port}`);
   console.log(`AI2MHrig server running at http://localhost:${config.port}`);
+  for (const address of networkAddresses) {
+    console.log(`LAN access: ${address}`);
+  }
   console.log(`Video provider: ${config.videoProvider}`);
+});
+
+server.ref();
+server.on('error', (error) => {
+  console.error('AI2MHrig server error:', error);
+});
+server.on('close', () => {
+  console.log('AI2MHrig server stopped.');
 });
