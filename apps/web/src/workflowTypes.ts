@@ -143,7 +143,7 @@ export const nodeTemplates: NodeTemplate[] = [
   {
     kind: 'video-tags', label: '视频打标', category: '管理节点', accent: '#fb923c', tone: 'manage', outputType: 'video', inputTypes: ['video'], metricKey: 'sourceVideos',
     description: '填写动作、情绪、强度、用途和循环状态。',
-    config: { name: '数字人动作素材', actionName: '中性待机眨眼循环', actionCategory: 'face', emotion: '中性', stateTag: '中性待机', emotionColor: '#38bdf8', intensity: 'low', usageTags: '数字人驱动, MetaHuman', loopable: true, notes: '由节点工作流自动打标。' }
+    config: { name: '数字人动作素材', actionName: '中性待机眨眼循环', actionCategory: 'face', emotion: '中性', stateTag: '', emotionColor: '#38bdf8', intensity: 'low', usageTags: '数字人驱动, MetaHuman', loopable: true, notes: '由节点工作流自动打标。' }
   },
   {
     kind: 'face-blend', label: '面部融合方式', category: '人物参数', accent: '#facc15', tone: 'parameter', outputType: 'blend', inputTypes: [],

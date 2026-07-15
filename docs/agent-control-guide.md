@@ -85,6 +85,8 @@
 
 `faceMotionMode` 是面部融合方式：`face_only` 表示只保留面部并锁定头颈，`face_with_neck` 表示保留面部和头颈运动。返回的 `id` 是转换任务编号。用 `GET /api/conversions/{任务编号}` 查询，直到 `completed` 或 `failed`。
 
+转换服务会使用 `.env` 的 `UE58_TARGET_FRAME_RATE`（默认 `30`）统一抽帧和解算。这里的“帧率”就是每秒包含多少张画面；不要把它改成与目标 MetaHuman 工程不同的数值，否则动画在导入 UE 时可能出现“长度落在子帧”而无法导入。
+
 ### 第五步：读取和批量下载骨骼
 
 - 读取动作资产：`GET /api/motion-assets`
@@ -119,3 +121,10 @@
 - “打开本地目录”只对运行服务的 Windows 电脑有效；局域网同事应使用下载入口。
 - UE 身体转换依赖本机 UE 版本、MetaHuman 插件和目标工程配置。
 
+## 6. 提示词预设助手
+
+视频生成页面右侧的“提示词预设助手”只做提示词预设管理。你可以直接说“我需要一个焦虑的提示词预设组，生成 10 条用于面部驱动的不同表现”。助手会按固定格式生成分类、动作、表情、驱动范围、正向提示词和排除内容，并自动保存到预设库。
+
+在线模式默认读取 `.env` 中的 `PROMPT_AGENT_PROVIDER=openai`、`PROMPT_AGENT_MODEL=gpt-5.6-luna` 和 `OPENAI_API_KEY`。如账号可用其他模型，例如 GPT-5.2，可直接替换 `PROMPT_AGENT_MODEL`。
+
+本地模型使用 OpenAI 兼容接口：将 `PROMPT_AGENT_PROVIDER` 改为 `local`，再填写 `PROMPT_AGENT_BASE_URL`、`PROMPT_AGENT_MODEL` 和 `PROMPT_AGENT_API_KEY`。密钥只保存在运行服务器的电脑环境变量中，不会发送到网页或局域网同事电脑。

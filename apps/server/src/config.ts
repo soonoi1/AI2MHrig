@@ -40,6 +40,12 @@ export const config = {
   port: Number(process.env.PORT ?? 8790),
   publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'http://localhost:8790',
   videoProvider: process.env.VIDEO_PROVIDER ?? 'mock',
+  promptAgent: {
+    provider: process.env.PROMPT_AGENT_PROVIDER === 'local' ? 'local' as const : 'openai' as const,
+    model: process.env.PROMPT_AGENT_MODEL ?? 'gpt-5.6-luna',
+    baseUrl: process.env.PROMPT_AGENT_BASE_URL ?? (process.env.PROMPT_AGENT_PROVIDER === 'local' ? 'http://127.0.0.1:11434/v1' : 'https://api.openai.com/v1'),
+    apiKey: process.env.PROMPT_AGENT_API_KEY ?? process.env.OPENAI_API_KEY ?? ''
+  },
   jimeng: {
     cliPath: process.env.JIMENG_CLI_PATH ?? 'dreamina',
     shell: process.env.JIMENG_SHELL ?? '',
@@ -65,6 +71,7 @@ export const config = {
       process.env.UE58_FACE_SKELETON_PATH ??
       '/Game/MetaHumans/Common/Face/Face_Archetype_Skeleton.Face_Archetype_Skeleton',
     bodySkeletalMeshPath: process.env.UE58_BODY_SKELETAL_MESH_PATH ?? '',
+    targetFrameRate: Math.max(1, Math.round(Number(process.env.UE58_TARGET_FRAME_RATE ?? 30) || 30)),
     timeoutMs: Number(process.env.UE58_TIMEOUT_MS ?? 7_200_000)
   }
 };

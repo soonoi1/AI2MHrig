@@ -11,7 +11,10 @@ import type {
   MotionAsset,
   MotionAssetType,
   MotionIntensity,
+  ManagedPromptPreset,
   OutputMode,
+  PromptAgentGenerateResponse,
+  PromptAgentStatus,
   ProviderSettings,
   ReferenceImageAsset,
   ReferenceImageMetadataInput,
@@ -30,6 +33,7 @@ import {
   createJob,
   deleteReferenceImage,
   downloadMotionAssets,
+  generateManagedPromptPresets,
   getConversionCapabilities,
   getConversionJob,
   getHealth,
@@ -41,12 +45,14 @@ import {
   listConversionJobs,
   listJobs,
   listMotionAssets,
+  listManagedPromptPresets,
   listReferenceImages,
   listSourceVideos,
   openReferenceImageFolder,
   openConversionOutput,
   openMotionAssetFolder,
   openSourceVideoFolder,
+  getPromptAgentStatus,
   retryConversion,
   saveProviderSettings,
   updateReferenceImage,
@@ -955,7 +961,7 @@ const initialMetadata: MetadataFormState = {
   name: '',
   characterId: '',
   characterName: '',
-  stateTag: '中性待机',
+  stateTag: '',
   actionName: '',
   actionCategory: 'face',
   tags: '待机, 眨眼, 循环',
@@ -1055,6 +1061,70 @@ function assetToMetadata(asset: SourceVideoAsset): MetadataFormState {
     loopable: asset.loopable,
     notes: displayFreeText(asset.notes)
   };
+}
+
+function characterKey(asset: { characterId?: string; characterName?: string; name?: string; id: string }) {
+  return asset.characterName?.trim() || asset.characterId || `未命名角色:${asset.name || asset.id}`;
+}
+
+function stateTagForFilter(asset: { stateTag?: string; emotion?: string; actionName?: string; sourceVideoName?: string }) {
+  const state = asset.stateTag?.trim();
+  if (!state) return '';
+  // 旧版本曾把情绪或动作名自动写入状态字段，这些不作为新的手动状态选项。
+  if (state === asset.emotion || state === asset.actionName || state === asset.sourceVideoName) return '';
+  return state;
+}
+
+function referenceCharacterName(asset: ReferenceImageAsset, sourceVideos: SourceVideoAsset[]) {
+  return sourceVideos.find((video) => video.referenceImageId === asset.id && video.characterName?.trim())?.characterName?.trim()
+    || asset.characterName?.trim()
+    || asset.name;
+}
+
+function RoleFilterPicker({
+  options,
+  selectedId,
+  onSelect
+}: {
+  options: Array<{ id: string; name: string; imageUrl: string; shotType: string }>;
+  selectedId: string;
+  onSelect: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = options.find((option) => option.id === selectedId);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    document.addEventListener('click', close);
+    return () => document.removeEventListener('click', close);
+  }, [open]);
+
+  return (
+    <div className="role-filter-picker" onClick={(event) => event.stopPropagation()}>
+      <button className={open ? 'role-filter-trigger open' : 'role-filter-trigger'} onClick={() => setOpen((current) => !current)} type="button">
+        {selected ? <img src={absoluteMediaUrl(selected.imageUrl)} alt="" /> : <span className="role-filter-all-icon">全</span>}
+        <span>{selected?.name || '全部角色'}</span>
+        <b>⌄</b>
+      </button>
+      {open && (
+        <div className="role-filter-menu" role="listbox" aria-label="选择角色">
+          <button className={selectedId === 'all' ? 'role-option active' : 'role-option'} onClick={() => { onSelect('all'); setOpen(false); }} type="button">
+            <span className="role-option-all-icon">全</span>
+            <span><strong>全部角色</strong><small>显示所有人物、视频和骨骼</small></span>
+          </button>
+          {options.map((option) => (
+            <button className={selectedId === option.id ? 'role-option active' : 'role-option'} key={option.id} onClick={() => { onSelect(option.id); setOpen(false); }} type="button">
+              <img src={absoluteMediaUrl(option.imageUrl)} alt={option.name} />
+              <span><strong>{option.name}</strong><small>{option.shotType} · 作为角色筛选基准图</small></span>
+              {selectedId === option.id && <em>已选</em>}
+            </button>
+          ))}
+          {!options.length && <p className="role-filter-empty">还没有人物图片，请先在人物镜头图库中导入或生成。</p>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function referenceFormToMetadata(form: ReferenceImageFormState): ReferenceImageMetadataInput {
@@ -1577,7 +1647,7 @@ function ZoomableImagePreview({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-function PromptPresetLibrary({ onApply }: { onApply: (preset: VideoPromptPreset) => void }) {
+function PromptPresetLibrary({ onApply, managedPresets }: { onApply: (preset: VideoPromptPreset) => void; managedPresets: ManagedPromptPreset[] }) {
   const [activeCategory, setActiveCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -1589,16 +1659,21 @@ function PromptPresetLibrary({ onApply }: { onApply: (preset: VideoPromptPreset)
     }
   });
 
+  const allPresets = useMemo(() => [...managedPresets, ...videoPromptPresets], [managedPresets]);
+  const categories = useMemo(() => [
+    ...videoPromptCategories,
+    ...Array.from(new Map(managedPresets.map((preset) => [preset.category, { id: preset.category, label: `助手 · ${preset.groupName}` }])).values())
+  ], [managedPresets]);
   const filteredPresets = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return videoPromptPresets.filter((preset) => {
+    return allPresets.filter((preset) => {
       const categoryMatches =
         activeCategory === 'all' ||
         (activeCategory === 'favorites' ? favorites.includes(preset.id) : preset.category === activeCategory);
       const searchMatches = !term || `${preset.label} ${preset.prompt} ${preset.action}`.toLowerCase().includes(term);
       return categoryMatches && searchMatches;
     });
-  }, [activeCategory, favorites, search]);
+  }, [activeCategory, allPresets, favorites, search]);
 
   const pageSize = 20;
   const totalPages = Math.max(1, Math.ceil(filteredPresets.length / pageSize));
@@ -1626,14 +1701,14 @@ function PromptPresetLibrary({ onApply }: { onApply: (preset: VideoPromptPreset)
           onChange={(event) => { setSearch(event.target.value); setPage(1); }}
           placeholder="搜索动作、情绪或用途"
         />
-        <span>共 {videoPromptPresets.length} 条预设</span>
+        <span>共 {allPresets.length} 条预设</span>
       </div>
       <div className="prompt-category-tabs">
         <button type="button" className={activeCategory === 'favorites' ? 'active favorite' : 'favorite'} onClick={() => changeCategory('favorites')}>
           ♥ 常用 {favorites.length}
         </button>
         <button type="button" className={activeCategory === 'all' ? 'active' : ''} onClick={() => changeCategory('all')}>全部</button>
-        {videoPromptCategories.map((category) => (
+        {categories.map((category) => (
           <button key={category.id} type="button" className={activeCategory === category.id ? 'active' : ''} onClick={() => changeCategory(category.id)}>
             {category.label}
           </button>
@@ -1676,6 +1751,75 @@ function PromptPresetLibrary({ onApply }: { onApply: (preset: VideoPromptPreset)
   );
 }
 
+function PromptPresetAgentPanel({
+  form,
+  status,
+  onCreated,
+  onApplyParameters
+}: {
+  form: CreateJobRequest;
+  status: PromptAgentStatus | null;
+  onCreated: (presets: ManagedPromptPreset[]) => void;
+  onApplyParameters: (patch: PromptAgentGenerateResponse['parameterPatch']) => void;
+}) {
+  const [message, setMessage] = useState('我需要一个焦虑的提示词预设组，适合面部数字人驱动。');
+  const [count, setCount] = useState(10);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [error, setError] = useState('');
+  const [history, setHistory] = useState<Array<{ role: 'user' | 'agent'; text: string }>>([]);
+  const [result, setResult] = useState<PromptAgentGenerateResponse | null>(null);
+
+  async function generate() {
+    if (!message.trim()) return;
+    setError('');
+    setIsGenerating(true);
+    setHistory((current) => [...current, { role: 'user', text: message.trim() }]);
+    try {
+      const response = await generateManagedPromptPresets({
+        message: message.trim(),
+        count,
+        currentParameters: {
+          action: form.action,
+          expression: form.expression,
+          outputMode: form.outputMode,
+          stateTag: form.stateTag,
+          duration: form.duration,
+          resolution: form.resolution,
+          aspectRatio: form.aspectRatio,
+          camera: form.camera,
+          style: form.style
+        }
+      });
+      setResult(response);
+      onCreated(response.presets);
+      setHistory((current) => [...current, { role: 'agent', text: `已生成并保存“${response.groupName}”，共 ${response.presets.length} 条预设。` }]);
+    } catch (agentError) {
+      const text = agentError instanceof Error ? agentError.message : String(agentError);
+      setError(text);
+      setHistory((current) => [...current, { role: 'agent', text: `生成失败：${text}` }]);
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  return <section className="panel prompt-agent-panel">
+    <div className="panel-title compact-title">
+      <div><h2>提示词预设助手</h2><p>只管理提示词预设和当前视频参数建议。</p></div>
+      <span className={status?.configured ? 'agent-ready' : 'agent-offline'}>{status?.configured ? '已连接' : '待配置'}</span>
+    </div>
+    <div className="agent-model-line"><span>{status?.provider === 'local' ? '本地模型' : '在线模型'}</span><strong>{status?.model ?? '正在读取'}</strong></div>
+    <div className="agent-chat-history">
+      {!history.length && <p>例如：我需要一个焦虑的提示词预设组，生成 10 条用于面部驱动的不同表现。</p>}
+      {history.map((item, index) => <div className={`agent-message ${item.role}`} key={`${item.role}-${index}`}><span>{item.role === 'user' ? '你' : '助手'}</span><p>{item.text}</p></div>)}
+    </div>
+    <label className="agent-request-field"><span>告诉助手你的预设需求</span><textarea value={message} onChange={(event) => setMessage(event.target.value)} rows={4} /></label>
+    <div className="agent-request-actions"><label><span>生成数量</span><select value={count} onChange={(event) => setCount(Number(event.target.value))}>{[3, 5, 10, 15, 20].map((value) => <option key={value} value={value}>{value} 条</option>)}</select></label><button className="primary-button compact" disabled={isGenerating || !status?.configured} onClick={() => void generate()} type="button">{isGenerating ? '正在生成' : '生成预设组'}</button></div>
+    {result && <div className="agent-result-card"><strong>{result.groupName}</strong><p>{result.groupDescription}</p><span>已保存 {result.presets.length} 条预设，已加入页面预设库。</span><button className="ghost-button" onClick={() => onApplyParameters(result.parameterPatch)} type="button">应用建议参数到当前视频</button></div>}
+    {!status?.configured && <details className="agent-config-note"><summary>配置在线或本地模型</summary><p>{status?.detail}</p><code>PROMPT_AGENT_PROVIDER=openai</code><code>PROMPT_AGENT_MODEL=gpt-5.6-luna</code><code>OPENAI_API_KEY=你的密钥</code><p>本地模型可改为 <code>PROMPT_AGENT_PROVIDER=local</code>，并填写兼容地址、模型名称和密钥。</p></details>}
+    {error && <p className="error-text">{error}</p>}
+  </section>;
+}
+
 export default function App() {
   const [activePage, setActivePage] = useState<PageKey>('dashboard');
   const [workspaceMode, setWorkspaceMode] = useState<'standard' | 'nodes'>(() =>
@@ -1705,24 +1849,37 @@ export default function App() {
   const [stateFilter, setStateFilter] = useState('all');
 
   const characterOptions = useMemo(() => {
-    const values = new Map<string, string>();
-    referenceImages.forEach((asset) => values.set(asset.characterId || asset.id, asset.characterName || asset.name));
-    sourceVideos.forEach((asset) => asset.characterId && values.set(asset.characterId, asset.characterName || '未命名角色'));
-    motionAssets.forEach((asset) => asset.characterId && values.set(asset.characterId, asset.characterName || '未命名角色'));
-    return Array.from(values, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-  }, [motionAssets, referenceImages, sourceVideos]);
+    const values = new Map<string, { id: string; name: string; imageUrl: string; shotType: string }>();
+    referenceImages.forEach((asset) => {
+      const name = referenceCharacterName(asset, sourceVideos);
+      const id = name;
+      if (!values.has(id)) values.set(id, { id, name, imageUrl: asset.imageUrl, shotType: referenceShotTypeLabels[asset.shotType] || asset.shotType });
+    });
+    sourceVideos.forEach((asset) => {
+      const name = asset.characterName?.trim();
+      if (!name || values.has(name)) return;
+      const reference = referenceImages.find((image) => image.id === asset.referenceImageId || image.id === asset.characterId);
+      values.set(name, {
+        id: name,
+        name,
+        imageUrl: reference?.imageUrl || asset.referenceImageUrl || asset.videoUrl,
+        shotType: reference ? (referenceShotTypeLabels[reference.shotType] || reference.shotType) : '视频关联图'
+      });
+    });
+    return Array.from(values.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  }, [referenceImages, sourceVideos]);
   const stateOptions = useMemo(() => Array.from(new Set([
-    ...sourceVideos.filter((asset) => characterFilter === 'all' || asset.characterId === characterFilter).map((asset) => asset.stateTag || asset.emotion || asset.actionName),
-    ...motionAssets.filter((asset) => characterFilter === 'all' || asset.characterId === characterFilter).map((asset) => asset.stateTag)
+    ...sourceVideos.filter((asset) => characterFilter === 'all' || characterKey(asset) === characterFilter).map(stateTagForFilter),
+    ...motionAssets.filter((asset) => characterFilter === 'all' || characterKey(asset) === characterFilter).map(stateTagForFilter)
   ].filter((value): value is string => Boolean(value)))).sort((a, b) => a.localeCompare(b, 'zh-CN')), [characterFilter, motionAssets, sourceVideos]);
-  const visibleReferenceImages = useMemo(() => referenceImages.filter((asset) => characterFilter === 'all' || (asset.characterId || asset.id) === characterFilter), [characterFilter, referenceImages]);
+  const visibleReferenceImages = useMemo(() => referenceImages.filter((asset) => characterFilter === 'all' || referenceCharacterName(asset, sourceVideos) === characterFilter), [characterFilter, referenceImages, sourceVideos]);
   const visibleSourceVideos = useMemo(() => sourceVideos.filter((asset) => {
-    const characterMatches = characterFilter === 'all' || asset.characterId === characterFilter;
-    const stateMatches = stateFilter === 'all' || (asset.stateTag || asset.emotion || asset.actionName) === stateFilter;
+    const characterMatches = characterFilter === 'all' || characterKey(asset) === characterFilter;
+    const stateMatches = stateFilter === 'all' || asset.stateTag === stateFilter;
     return characterMatches && stateMatches;
   }), [characterFilter, sourceVideos, stateFilter]);
   const visibleMotionAssets = useMemo(() => motionAssets.filter((asset) => {
-    const characterMatches = characterFilter === 'all' || asset.characterId === characterFilter;
+    const characterMatches = characterFilter === 'all' || characterKey(asset) === characterFilter;
     const stateMatches = stateFilter === 'all' || asset.stateTag === stateFilter;
     return characterMatches && stateMatches;
   }), [characterFilter, motionAssets, stateFilter]);
@@ -1907,7 +2064,7 @@ export default function App() {
       characterId: asset.characterId || asset.id,
       characterName: asset.characterName || asset.name,
       referenceImageId: asset.id,
-      stateTag: asset.shotType === 'full_body' ? '全身待机' : '中性待机',
+      stateTag: '',
       action: asset.shotType === 'full_body' ? '全身站姿待机循环' : '中性待机眨眼循环',
       expression: '中性平静',
       camera: asset.camera,
@@ -2014,8 +2171,8 @@ export default function App() {
               <button className={workspaceMode === 'nodes' ? 'active' : ''} onClick={() => setWorkspaceMode('nodes')} type="button">节点工作流</button>
             </div>
             <div className="global-asset-filters" aria-label="角色和状态筛选">
-              <label><span>角色</span><select value={characterFilter} onChange={(event) => { setCharacterFilter(event.target.value); setStateFilter('all'); }}><option value="all">全部角色</option>{characterOptions.map((character) => <option key={character.id} value={character.id}>{character.name}</option>)}</select></label>
-              <label><span>情绪 / 状态</span><select value={stateFilter} onChange={(event) => setStateFilter(event.target.value)}><option value="all">全部状态</option>{stateOptions.map((state) => <option key={state} value={state}>{state}</option>)}</select></label>
+              <label><span>角色</span><RoleFilterPicker options={characterOptions} selectedId={characterFilter} onSelect={(id) => { setCharacterFilter(id); setStateFilter('all'); }} /></label>
+              <label><span>状态分类</span><select value={stateFilter} onChange={(event) => setStateFilter(event.target.value)}><option value="all">全部状态</option>{stateOptions.map((state) => <option key={state} value={state}>{state}</option>)}</select></label>
               {(characterFilter !== 'all' || stateFilter !== 'all') && <button className="filter-clear-button" onClick={() => { setCharacterFilter('all'); setStateFilter('all'); }} type="button">清除筛选</button>}
             </div>
           </div>
@@ -2257,10 +2414,25 @@ function StageOnePage(props: {
   onRefreshSourceVideos: () => Promise<void>;
   updateForm: <K extends keyof CreateJobRequest>(key: K, value: CreateJobRequest[K]) => void;
 }) {
+  const [managedPresets, setManagedPresets] = useState<ManagedPromptPreset[]>([]);
+  const [promptAgentStatus, setPromptAgentStatus] = useState<PromptAgentStatus | null>(null);
+
+  useEffect(() => {
+    void Promise.all([listManagedPromptPresets(), getPromptAgentStatus()])
+      .then(([presets, status]) => { setManagedPresets(presets); setPromptAgentStatus(status); })
+      .catch(() => setPromptAgentStatus({ provider: 'openai', model: '未连接', configured: false, detail: '提示词助手服务暂时不可用。' }));
+  }, []);
+
+  function applyAgentParameters(patch: PromptAgentGenerateResponse['parameterPatch']) {
+    (Object.entries(patch) as Array<[keyof PromptAgentGenerateResponse['parameterPatch'], string | undefined]>).forEach(([key, value]) => {
+      if (value) props.updateForm(key, value as never);
+    });
+  }
+
   return (
     <section className="stage-grid">
       <div className="stage-main">
-        <ImageToVideoPanel {...props} />
+        <ImageToVideoPanel {...props} managedPresets={managedPresets} />
         <ManualVideoPanel onRefreshSourceVideos={props.onRefreshSourceVideos} />
       </div>
 
@@ -2269,6 +2441,12 @@ function StageOnePage(props: {
           settings={props.providerSettings}
           onChange={props.onProviderSettingsChange}
           onSave={props.onProviderSettingsSave}
+        />
+        <PromptPresetAgentPanel
+          form={props.form}
+          status={promptAgentStatus}
+          onCreated={(presets) => setManagedPresets((current) => [...presets, ...current.filter((preset) => !presets.some((item) => item.id === preset.id))])}
+          onApplyParameters={applyAgentParameters}
         />
         <div className="panel">
           <div className="panel-title">
@@ -2296,6 +2474,7 @@ function ImageToVideoPanel(props: {
   onProviderSettingsChange: (settings: ProviderSettings) => void;
   onSubmit: (event: React.FormEvent) => void;
   updateForm: <K extends keyof CreateJobRequest>(key: K, value: CreateJobRequest[K]) => void;
+  managedPresets: ManagedPromptPreset[];
 }) {
   const selectedProvider = (props.form.provider ?? props.providerSettings.activeProvider) as VideoProviderId;
   const selectedModelValue =
@@ -2668,7 +2847,7 @@ function ImageToVideoPanel(props: {
       <details className="fold-panel stage-form-section stage-prompt-section" open>
         <summary><span>提示词预设与画面要求</span><small>200 条分类预设 · 支持爱心常用</small></summary>
         <div className="nested-content">
-          <PromptPresetLibrary onApply={applyPromptPreset} />
+          <PromptPresetLibrary onApply={applyPromptPreset} managedPresets={props.managedPresets} />
           <div className="button-row prompt-optimize-row">
             <button type="button" className="assist-chip" onClick={() => props.updateForm('prompt', buildOptimizedPrompt(props.form))}>优化当前提示词</button>
           </div>

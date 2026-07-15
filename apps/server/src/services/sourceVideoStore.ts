@@ -259,7 +259,7 @@ export async function registerGeneratedSourceVideo(params: {
     characterId: params.job.input.characterId,
     characterName: params.job.input.characterName || params.job.input.character,
     referenceImageId: params.job.input.referenceImageId,
-    stateTag: params.job.input.stateTag || params.job.input.expression || params.job.input.action,
+    stateTag: params.job.input.stateTag,
     actionName: params.job.input.action || `生成素材 ${params.job.jobId}`,
     actionCategory: categoryMap[params.job.input.outputMode],
     tags: [categoryTagMap[params.job.input.outputMode], providerTagMap[params.provider], '生成入库'],

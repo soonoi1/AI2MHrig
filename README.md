@@ -51,12 +51,14 @@ React Web UI
 - 素材详情可直接进入下一阶段，并自动带入当前视频
 - UE 5.8 转换任务支持持久化队列、四步进度、失败重试和完整日志
 - 自动执行视频抽帧、MetaHuman 动作解算、UE 动画序列保存和 FBX 导出
+- 所有新骨骼转换统一重采样为 30 帧/秒，避免不同源视频帧率造成 UE 导入子帧失败
 - 已用 4 秒正脸待机视频完成真实面部转换验证，共解算 242 帧
 - 标准工作台与节点工作流可以随时切换，切换栏始终固定在页面顶部
 - 图片、视频和骨骼使用同一套角色归档编号，并支持按角色、情绪或状态联动筛选
 - 节点内图片和视频显示真实素材，视频与骨骼预览支持鼠标悬浮播放
 - 动作资产支持打开本地目录、下载单个文件，以及按当前角色和状态批量下载 ZIP 压缩包
 - 已提供完整自动控制接口说明，便于接入另一个模型或 Agent 控制生成与转换
+- 视频生成页右侧提供提示词预设助手，可用在线或本地模型按固定格式生成并保存自定义预设组
 
 这里的“UE 动画序列”是虚幻引擎内部直接保存和播放的骨骼动画资产；“FBX”是可以在不同三维软件之间交换的动画文件。
 
@@ -88,6 +90,7 @@ UE58_EDITOR_PATH=C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\Unreal
 UE58_PROJECT_PATH=D:\UE5\metahuman\digitaltest\CC5_HS3\AI2HM\ai2hmFACE\ai2hmFACE.uproject
 UE58_TARGET_FOLDER=/Game/AI2MHRig/Generated
 UE58_FACE_SKELETON_PATH=/Game/MetaHumans/Common/Face/Face_Archetype_Skeleton.Face_Archetype_Skeleton
+UE58_TARGET_FRAME_RATE=30
 ```
 
 这些配置的通俗含义：
@@ -96,6 +99,7 @@ UE58_FACE_SKELETON_PATH=/Game/MetaHumans/Common/Face/Face_Archetype_Skeleton.Fac
 - `UE58_PROJECT_PATH`：专门用于转换动作的 UE 5.8 工程。
 - `UE58_TARGET_FOLDER`：转换完成后，资产在 UE 内容浏览器里的保存目录。
 - `UE58_FACE_SKELETON_PATH`：MetaHuman 面部骨骼在 UE 工程里的位置。
+- `UE58_TARGET_FRAME_RATE`：导出的统一帧率，默认 `30`。系统会先把源视频重采样为这个帧率，再交给 UE 解算；这样导出的动画时间轴会落在整数帧上，避免导入 UE 时出现“帧率不匹配”或“子帧”报错。
 
 全身动作还需要 Epic 在 Fab 发布的免费“MetaHuman Animator 无标记动作捕捉”插件。它负责从普通视频识别身体和手部动作；没有安装时，系统会明确显示“身体跟踪解算器未加载”，不会把失败任务当成成功。
 

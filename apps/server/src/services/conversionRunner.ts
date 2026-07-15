@@ -15,14 +15,6 @@ import { buildUnrealConversionScript } from '../ue/conversionScriptBuilder.js';
 import { getSourceVideo, saveSourceVideo } from './sourceVideoStore.js';
 import { getConversionJob, listConversionJobs, saveConversionJob } from './conversionStore.js';
 
-interface VideoProbeResult {
-  streams?: Array<{
-    codec_type?: string;
-    avg_frame_rate?: string;
-    r_frame_rate?: string;
-  }>;
-}
-
 interface UnrealResult {
   success: boolean;
   performanceAssetPath?: string;
@@ -94,7 +86,7 @@ export async function createConversionJob(request: CreateConversionRequest): Pro
     sourceVideoUrl: source.videoUrl,
     characterId: source.characterId,
     characterName: source.characterName,
-    stateTag: source.stateTag || source.emotion || source.actionName,
+    stateTag: source.stateTag,
     mode: request.mode,
     faceMotionMode: request.faceMotionMode ?? 'face_with_neck',
     actionName: request.actionName?.trim() || source.actionName || source.name,
@@ -266,17 +258,36 @@ async function runConversion(jobId: string) {
     }
     await fs.mkdir(framesDirectory, { recursive: true });
     await fs.mkdir(exportDirectory, { recursive: true });
-    const videoInfo = await probeVideo(job.sourceVideoPath);
-    job = await setStep(job, 'preflight', 'completed', '视频、UE 5.8 和转换工程检查通过。', 'preparing', 15);
+    const targetFrameRate = config.unreal.targetFrameRate;
+    job = await setStep(
+      job,
+      'preflight',
+      'completed',
+      `视频、UE 5.8 和转换工程检查通过，将统一按 ${targetFrameRate} 帧/秒导出。`,
+      'preparing',
+      15
+    );
 
-    job = await setStep(job, 'extract_frames', 'running', '正在把视频拆成逐帧图片。', 'preparing', 20);
+    job = await setStep(job, 'extract_frames', 'running', `正在按 ${targetFrameRate} 帧/秒把视频拆成逐帧图片。`, 'preparing', 20);
     const framePattern = path.join(framesDirectory, '%06d.jpg');
-    await runProcess('ffmpeg', ['-y', '-loglevel', 'error', '-i', job.sourceVideoPath, '-an', '-q:v', '2', framePattern]);
+    await runProcess('ffmpeg', [
+      '-y',
+      '-loglevel',
+      'error',
+      '-i',
+      job.sourceVideoPath,
+      '-an',
+      '-vf',
+      `fps=${targetFrameRate}`,
+      '-q:v',
+      '2',
+      framePattern
+    ]);
     const frameCount = (await fs.readdir(framesDirectory)).filter((file) => file.endsWith('.jpg')).length;
     if (!frameCount) {
       throw new Error('视频抽帧完成后没有得到任何图片。');
     }
-    job = await setStep(job, 'extract_frames', 'completed', `视频已拆分为 ${frameCount} 帧图片。`, 'preparing', 35);
+    job = await setStep(job, 'extract_frames', 'completed', `视频已按 ${targetFrameRate} 帧/秒拆分为 ${frameCount} 帧图片。`, 'preparing', 35);
 
     const token = `${job.actionEnglishName}_${job.id}`.replace(/[^A-Za-z0-9_]/g, '_');
     const script = buildUnrealConversionScript({
@@ -291,8 +302,8 @@ async function runConversion(jobId: string) {
       bodySkeletalMeshPath: job.bodySkeletalMeshPath,
       faceFbxPath,
       bodyFbxPath,
-      frameRateNumerator: videoInfo.numerator,
-      frameRateDenominator: videoInfo.denominator,
+      frameRateNumerator: targetFrameRate,
+      frameRateDenominator: 1,
       frameCount,
       bodyHeight: job.bodyHeight,
       enableFootLocking: job.enableFootLocking
@@ -411,20 +422,6 @@ async function requireJob(jobId: string) {
     throw new Error(`找不到转换任务 ${jobId}。`);
   }
   return job;
-}
-
-async function probeVideo(videoPath: string) {
-  const output = await runProcess('ffprobe', [
-    '-v', 'error', '-show_entries', 'stream=codec_type,avg_frame_rate,r_frame_rate', '-of', 'json', videoPath
-  ]);
-  const result = JSON.parse(output) as VideoProbeResult;
-  const video = result.streams?.find((stream) => stream.codec_type === 'video');
-  const rate = video?.avg_frame_rate && video.avg_frame_rate !== '0/0' ? video.avg_frame_rate : video?.r_frame_rate || '30/1';
-  const [rawNumerator, rawDenominator] = rate.split('/').map(Number);
-  return {
-    numerator: Number.isFinite(rawNumerator) && rawNumerator > 0 ? rawNumerator : 30,
-    denominator: Number.isFinite(rawDenominator) && rawDenominator > 0 ? rawDenominator : 1
-  };
 }
 
 function runProcess(command: string, args: string[], logPath?: string, timeoutMs = 300_000): Promise<string> {

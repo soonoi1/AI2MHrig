@@ -144,7 +144,7 @@ function AssetPicker({
             onMouseLeave={(event) => { const media = event.currentTarget.querySelector('video'); if (media) { media.pause(); media.currentTime = 0; } }}
             type="button"
           >
-            <video src={video.videoUrl} muted loop preload="metadata" playsInline /><strong>{video.name}</strong><span>{video.characterName || '未归类角色'} · {video.stateTag || video.emotion || '未分类状态'} · {video.metadata?.duration ? `${video.metadata.duration.toFixed(1)} 秒` : '时长未检测'}</span>
+            <video src={video.videoUrl} muted loop preload="metadata" playsInline /><strong>{video.name}</strong><span>{video.characterName || '未归类角色'} · {video.stateTag || '未分类状态'} · {video.metadata?.duration ? `${video.metadata.duration.toFixed(1)} 秒` : '时长未检测'}</span>
           </button>;
         }
         const motion = asset as MotionAsset;

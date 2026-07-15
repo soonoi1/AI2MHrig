@@ -10,6 +10,7 @@ import { referenceImagesRouter } from './routes/referenceImages.js';
 import { sourceVideosRouter } from './routes/sourceVideos.js';
 import { conversionsRouter } from './routes/conversions.js';
 import { motionAssetsRouter } from './routes/motionAssets.js';
+import { promptAgentRouter } from './routes/promptAgent.js';
 import { getProviderSettings } from './services/providerSettingsStore.js';
 import { resumeConversionQueue } from './services/conversionRunner.js';
 
@@ -39,6 +40,7 @@ app.use('/api/reference-images', referenceImagesRouter);
 app.use('/api/source-videos', sourceVideosRouter);
 app.use('/api/conversions', conversionsRouter);
 app.use('/api/motion-assets', motionAssetsRouter);
+app.use('/api/prompt-agent', promptAgentRouter);
 
 app.use(express.static(path.resolve(config.repoRoot, 'apps/web/dist')));
 

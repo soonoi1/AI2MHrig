@@ -15,6 +15,11 @@ import type {
   MotionAssetResponse,
   MotionAssetsResponse,
   MotionAssetType,
+  ManagedPromptPreset,
+  ManagedPromptPresetsResponse,
+  PromptAgentGenerateRequest,
+  PromptAgentGenerateResponse,
+  PromptAgentStatus,
   ProviderSettings,
   ProviderSettingsResponse,
   ReferenceImageAsset,
@@ -28,6 +33,29 @@ import type {
 } from '@ai2mhrig/shared';
 
 const API_ROOT = '/api';
+
+export async function getPromptAgentStatus(): Promise<PromptAgentStatus> {
+  const response = await fetch(`${API_ROOT}/prompt-agent/status`);
+  if (!response.ok) throw new Error('提示词助手状态读取失败');
+  return response.json() as Promise<PromptAgentStatus>;
+}
+
+export async function listManagedPromptPresets(): Promise<ManagedPromptPreset[]> {
+  const response = await fetch(`${API_ROOT}/prompt-agent/presets`);
+  if (!response.ok) throw new Error('自定义预设加载失败');
+  return ((await response.json()) as ManagedPromptPresetsResponse).presets;
+}
+
+export async function generateManagedPromptPresets(input: PromptAgentGenerateRequest): Promise<PromptAgentGenerateResponse> {
+  const response = await fetch(`${API_ROOT}/prompt-agent/generate`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input)
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(payload?.error ?? '提示词助手生成失败');
+  }
+  return response.json() as Promise<PromptAgentGenerateResponse>;
+}
 
 export async function getHealth(): Promise<HealthResponse> {
   const response = await fetch(`${API_ROOT}/health`);

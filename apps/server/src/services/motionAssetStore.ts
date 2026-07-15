@@ -103,7 +103,7 @@ async function listConvertedAssets(): Promise<MotionAsset[]> {
         name: `${actionName} - ${candidate.label}动作`,
         characterId: job.characterId || sourceVideo?.characterId,
         characterName: job.characterName || sourceVideo?.characterName,
-        stateTag: job.stateTag || sourceVideo?.stateTag || sourceVideo?.emotion || actionName,
+        stateTag: job.stateTag || sourceVideo?.stateTag,
         englishName: `${actionEnglishName} - ${candidate.key === 'face' ? 'Face Animation' : 'Body Animation'}`,
         motionType: candidate.key,
         format: 'fbx',

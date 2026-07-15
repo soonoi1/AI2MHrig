@@ -85,6 +85,45 @@ export interface HealthResponse {
   provider: string;
 }
 
+export interface ManagedPromptPreset {
+  id: string;
+  groupId: string;
+  groupName: string;
+  groupDescription: string;
+  category: string;
+  label: string;
+  prompt: string;
+  negativePrompt: string;
+  action: string;
+  expression: string;
+  outputMode: OutputMode;
+  createdAt: string;
+}
+
+export interface PromptAgentStatus {
+  provider: 'openai' | 'local';
+  model: string;
+  configured: boolean;
+  detail: string;
+}
+
+export interface PromptAgentGenerateRequest {
+  message: string;
+  count?: number;
+  currentParameters?: Partial<Pick<CreateJobRequest, 'action' | 'expression' | 'outputMode' | 'duration' | 'resolution' | 'aspectRatio' | 'camera' | 'style' | 'stateTag'>>;
+}
+
+export interface PromptAgentGenerateResponse {
+  groupName: string;
+  groupDescription: string;
+  parameterPatch: Partial<Pick<CreateJobRequest, 'action' | 'expression' | 'outputMode' | 'stateTag' | 'camera' | 'style'>>;
+  presets: ManagedPromptPreset[];
+}
+
+export interface ManagedPromptPresetsResponse {
+  presets: ManagedPromptPreset[];
+}
+
 export interface SourceVideoAsset {
   id: string;
   name: string;
